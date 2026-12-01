@@ -15,6 +15,7 @@ use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warp_ssh_manager::{KeychainSecretStore, SshRepository};
 use warpui::r#async::SpawnedFutureHandle;
+use warpui::clipboard::ClipboardContent;
 use warpui::elements::{
     Align, Border, ChildAnchor, ChildView, ClippedScrollStateHandle, ClippedScrollable,
     ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, DispatchEventResult, Element,
@@ -23,6 +24,8 @@ use warpui::elements::{
     ScrollbarWidth, Shrinkable, Stack, Text,
 };
 use warpui::platform::{Cursor, FilePickerConfiguration, SaveFilePickerConfiguration};
+use warpui::ui_components::button::ButtonVariant;
+use warpui::ui_components::components::UiComponent;
 use warpui::{
     AppContext, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
     ViewHandle,
@@ -123,6 +126,10 @@ pub enum SftpBrowserAction {
     ConfirmMove,
     /// 取消传输任务
     CancelTransfer(usize),
+    /// 复制当前连接失败的完整说明和主机指纹。
+    CopyConnectionError,
+    /// 复制指定传输任务的完整错误和恢复路径。
+    CopyTransferError(usize),
     /// 切换传输面板可见性
     ToggleTransferPanel,
     /// 确认关闭传输面板（取消所有传输并清空记录）
@@ -998,7 +1005,17 @@ impl SftpBrowserView {
             }
         };
 
-        render_centered_status(icon, &msg, 12.0, appearance)
+        let status = render_centered_status(icon, &msg, 12.0, appearance);
+        if matches!(self.connection, ConnectionState::Failed(_)) {
+            let button =
+                render_copy_error_button(SftpBrowserAction::CopyConnectionError, appearance);
+            return Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_child(Align::new(button).finish())
+                .with_child(status)
+                .finish();
+        }
+        status
     }
 
     /// 渲染文件列表
@@ -1358,6 +1375,19 @@ impl SftpBrowserView {
     }
 }
 
+pub(super) fn render_copy_error_button(
+    action: SftpBrowserAction,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    appearance
+        .ui_builder()
+        .button(ButtonVariant::Text, MouseStateHandle::default())
+        .with_text_label(crate::t!("terminal-copy-error"))
+        .build()
+        .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+        .finish()
+}
+
 /// 渲染居中状态提示（图标 + 文字）
 fn render_centered_status(
     icon: Icon,
@@ -1373,7 +1403,7 @@ fn render_centered_status(
         .with_height(24.0)
         .finish();
 
-    let text_el = Text::new_inline(
+    let text_el = Text::new(
         message.to_string(),
         appearance.ui_font_family(),
         appearance.ui_font_size(),
@@ -1385,7 +1415,7 @@ fn render_centered_status(
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(spacing)
         .with_child(icon_el)
-        .with_child(text_el)
+        .with_child(Shrinkable::new(1.0, text_el).finish())
         .with_main_axis_size(MainAxisSize::Min)
         .finish();
 
@@ -1723,6 +1753,23 @@ impl TypedActionView for SftpBrowserView {
                         self.show_error_toast(crate::t!("sftp-error-not-connected"), ctx);
                         self.dialog = None;
                     }
+                }
+            }
+            SftpBrowserAction::CopyConnectionError => {
+                if let ConnectionState::Failed(message) = &self.connection {
+                    ctx.clipboard()
+                        .write(ClipboardContent::plain_text(message.clone()));
+                }
+            }
+            SftpBrowserAction::CopyTransferError(task_id) => {
+                if let Some(TransferState::Failed(message)) = self
+                    .transfers
+                    .iter()
+                    .find(|task| task.id == *task_id)
+                    .map(|task| &task.state)
+                {
+                    ctx.clipboard()
+                        .write(ClipboardContent::plain_text(message.clone()));
                 }
             }
             SftpBrowserAction::CancelTransfer(task_id) => {

@@ -317,6 +317,20 @@ fn make_version_info(version_string: impl Into<String>, is_rollback: bool) -> Ve
     }
 }
 
+#[test]
+fn release_notes_url_preserves_the_installed_tag_and_handles_unversioned_builds() {
+    let installed = "https://github.com/Infinimesh-ai/InfiniShell-Desktop/releases/tag/v0.2026.10.21.15.36.oss_00";
+    for version in ["v0.2026.10.21.15.36.oss_00", "0.2026.10.21.15.36.oss_00"] {
+        assert_eq!(github::release_notes_url(Some(version)), installed);
+    }
+    for version in [None, Some("local-unversioned-build"), Some("../draft")] {
+        assert_eq!(
+            github::release_notes_url(version),
+            "https://github.com/Infinimesh-ai/InfiniShell-Desktop/releases/latest"
+        );
+    }
+}
+
 fn github_version(tag: &str) -> VersionInfo {
     let release = github::GithubRelease {
         tag_name: tag.to_owned(),

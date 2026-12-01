@@ -72,6 +72,20 @@ lazy_static! {
     static ref LATEST_RELEASE: Mutex<Option<GithubRelease>> = Mutex::new(None);
 }
 
+pub(crate) fn release_notes_url(installed_version: Option<&str>) -> String {
+    let releases = format!("https://github.com/{REPO_OWNER}/{REPO_NAME}/releases");
+    match installed_version
+        .map(str::trim)
+        .filter(|tag| ParsedVersion::try_from(*tag).is_ok())
+    {
+        Some(tag) => {
+            let version = tag.strip_prefix('v').unwrap_or(tag);
+            format!("{releases}/tag/v{version}")
+        }
+        None => format!("{releases}/latest"),
+    }
+}
+
 pub fn cached_release() -> Option<GithubRelease> {
     LATEST_RELEASE.lock().ok().and_then(|g| g.clone())
 }

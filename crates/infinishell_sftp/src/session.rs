@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[path = "session_trust.rs"]
+mod trust;
+pub use trust::HostTrust;
+
 use crate::error::SftpError;
 use crate::sftp::Sftp;
 
@@ -40,39 +44,48 @@ impl SftpSession {
     /// 通过指定参数建立 SSH 连接
     ///
     /// # 参数
-    /// - `host`: 服务器地址
-    /// - `port`: 服务器端口
+    /// - `trust`: 通过本机 OpenSSH 配置解析得到的连接端点和主机信任库
     /// - `username`: 用户名
     /// - `auth`: 认证方式
     /// - `timeout`: 可选的超时时间，None 使用默认 10 秒
     pub fn connect(
-        host: &str,
-        port: u16,
+        trust: &HostTrust,
         username: &str,
         auth: AuthMethod,
         timeout: Option<Duration>,
     ) -> Result<Self, SftpError> {
         let effective_timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
-        let addr = format!("{host}:{port}");
+        let (host, port) = trust.endpoint();
+        let addr = (host, port);
 
         // 通过 ToSocketAddrs 进行 DNS 解析，支持主机名和 IP 地址
         let socket_addr = addr
             .to_socket_addrs()
             .map_err(|e| SftpError::ConnectionFailed(format!("地址解析失败: {e}")))?
             .next()
-            .ok_or_else(|| SftpError::ConnectionFailed(format!("DNS 解析无结果: {addr}")))?;
+            .ok_or_else(|| SftpError::ConnectionFailed(format!("DNS 解析无结果: {host}:{port}")))?;
 
         // 使用带超时的 TCP 连接
         let tcp = TcpStream::connect_timeout(&socket_addr, effective_timeout).map_err(|e| {
             if e.kind() == std::io::ErrorKind::TimedOut {
                 SftpError::Timeout
             } else {
-                SftpError::ConnectionFailed(format!("连接 {addr} 失败: {e}"))
+                SftpError::ConnectionFailed(format!("连接 {host}:{port} 失败: {e}"))
             }
         })?;
 
         let mut session = ssh2::Session::new()
             .map_err(|e| SftpError::ConnectionFailed(format!("创建 SSH 会话失败: {e}")))?;
+
+        let supported = session
+            .supported_algs(ssh2::MethodType::HostKey)
+            .map_err(|_| SftpError::HostTrustUnavailable)?;
+        session
+            .method_pref(
+                ssh2::MethodType::HostKey,
+                &trust.host_key_preferences(&supported)?,
+            )
+            .map_err(|_| SftpError::HostTrustUnavailable)?;
 
         let tcp_for_session = tcp
             .try_clone()
@@ -90,32 +103,36 @@ impl SftpSession {
             }
         })?;
 
-        match &auth {
-            AuthMethod::Password { password } => {
-                session.userauth_password(username, password).map_err(|e| {
-                    if is_timeout_error(&e) {
-                        SftpError::Timeout
-                    } else {
-                        SftpError::AuthFailed(format!("密码认证失败: {e}"))
-                    }
-                })?;
-            }
-            AuthMethod::PublicKey {
-                key_path,
-                passphrase,
-            } => {
-                let pass = passphrase.as_deref();
-                session
-                    .userauth_pubkey_file(username, None, key_path, pass)
-                    .map_err(|e| {
+        trust.authenticate(session.host_key().map(|(bytes, _kind)| bytes), || {
+            match &auth {
+                AuthMethod::Password { password } => {
+                    session.userauth_password(username, password).map_err(|e| {
                         if is_timeout_error(&e) {
                             SftpError::Timeout
                         } else {
-                            SftpError::AuthFailed(format!("密钥认证失败: {e}"))
+                            SftpError::AuthFailed(format!("密码认证失败: {e}"))
                         }
                     })?;
+                }
+                AuthMethod::PublicKey {
+                    key_path,
+                    passphrase,
+                } => {
+                    let pass = passphrase.as_deref();
+                    session
+                        .userauth_pubkey_file(username, None, key_path, pass)
+                        .map_err(|e| {
+                            if is_timeout_error(&e) {
+                                SftpError::Timeout
+                            } else {
+                                SftpError::AuthFailed(format!("密钥认证失败: {e}"))
+                            }
+                        })?;
+                }
             }
-        }
+
+            Ok(())
+        })?;
 
         if !session.authenticated() {
             return Err(SftpError::AuthFailed("认证未通过".into()));
@@ -166,3 +183,7 @@ fn is_timeout_error(error: &ssh2::Error) -> bool {
     // ssh2 错误码 Session(-37) 对应 LIBSSH2_ERROR_SOCKET_TIMEOUT
     error.code() == ssh2::ErrorCode::Session(-37)
 }
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

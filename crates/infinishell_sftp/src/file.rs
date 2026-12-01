@@ -7,6 +7,8 @@
 
 use std::io::{Read, Write};
 
+use ssh2::OpenFlags;
+
 use crate::error::SftpError;
 use crate::types::OpenOptions;
 
@@ -22,26 +24,9 @@ impl File {
         path: &std::path::Path,
         options: &OpenOptions,
     ) -> Result<Self, SftpError> {
-        let mut flags = ssh2::OpenFlags::empty();
-        if options.read {
-            flags |= ssh2::OpenFlags::READ;
-        }
-        if options.write.is_some() {
-            flags |= ssh2::OpenFlags::WRITE;
-        }
-        if options.create && options.truncate {
-            flags |= ssh2::OpenFlags::CREATE;
-            flags |= ssh2::OpenFlags::TRUNCATE;
-        } else if options.create {
-            flags |= ssh2::OpenFlags::CREATE;
-        }
-        if matches!(options.write, Some(crate::types::WriteMode::Append)) {
-            flags |= ssh2::OpenFlags::APPEND;
-        }
-
         let handle = sftp.open_mode(
             path,
-            flags,
+            open_flags(options),
             options.mode.unwrap_or(0o644) as i32,
             ssh2::OpenType::File,
         )?;
@@ -66,6 +51,12 @@ impl File {
         Ok(())
     }
 
+    /// 等待服务器确认文件已关闭，再提交远程文件。
+    pub fn close(mut self) -> Result<(), SftpError> {
+        self.handle.close()?;
+        Ok(())
+    }
+
     /// 获取文件元数据
     pub fn stat(&mut self) -> Result<crate::types::Metadata, SftpError> {
         let stat = self.handle.stat()?;
@@ -78,3 +69,29 @@ impl File {
         Ok(n)
     }
 }
+
+fn open_flags(options: &OpenOptions) -> OpenFlags {
+    let mut flags = OpenFlags::empty();
+    if options.read {
+        flags |= OpenFlags::READ;
+    }
+    if options.write.is_some() {
+        flags |= OpenFlags::WRITE;
+    }
+    if options.create {
+        flags |= OpenFlags::CREATE;
+    }
+    if options.exclusive {
+        flags |= OpenFlags::EXCLUSIVE;
+    } else if options.create && options.truncate {
+        flags |= OpenFlags::TRUNCATE;
+    }
+    if matches!(options.write, Some(crate::types::WriteMode::Append)) {
+        flags |= OpenFlags::APPEND;
+    }
+    flags
+}
+
+#[cfg(test)]
+#[path = "file_tests.rs"]
+mod tests;

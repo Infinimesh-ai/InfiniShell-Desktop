@@ -5,10 +5,8 @@
 //!
 //! ## 密码认证安全 & 跨平台兼容性
 //!
-//! **非 Windows**:`ssh` 在 pipe stdin 模式下能正常从 stdin 读密码,采用一次性
-//! stdin 注入(`build_password_auth_stdin`)。密码全程只在内存中以
-//! `Zeroizing<String>` 形式持有,不进 argv,不会出现在 `/proc/<pid>/cmdline`、
-//! `ps` 等同机可读的进程信息里(对 sshpass `-p` 模式的修复)。
+//! **Unix**：OpenSSH 从控制终端或 askpass 读取密码。后台测试通过专用 FIFO
+//! 向本次 ssh 的 askpass 助手提供一次密码，口令不进入参数、环境或普通文件。
 //!
 //! **Windows**:Win32-OpenSSH 即便 stdin 是 pipe,也会因为
 //! `CREATE_NO_WINDOW`(无控制台)拒绝从 stdin 读密码,打印
@@ -20,11 +18,13 @@
 //! 由 `AskpassSession` RAII 守卫保证 ssh 退出后立即清理。
 
 use std::borrow::Cow;
+#[cfg(windows)]
 use std::process::Stdio;
 use std::time::Duration;
 
-#[cfg(not(windows))]
-use futures_lite::io::AsyncWriteExt as _;
+#[cfg(unix)]
+#[path = "ssh_askpass_unix.rs"]
+mod unix_askpass;
 use zeroize::Zeroizing;
 
 use crate::types::{AuthType, ConnectionStatus, SshServerInfo};
@@ -125,23 +125,7 @@ pub async fn test_connection(
 }
 
 async fn test_key_auth(server: &SshServerInfo) -> Result<(), String> {
-    let mut args = build_ssh_args(server);
-    // build_ssh_args 末尾是 destination (user@host),-o 选项必须插在
-    // destination 之前,否则 SSH 把 -o 当作远程命令的一部分而非自身选项。
-    let target = args.pop().unwrap();
-    args.extend([
-        "-o".into(),
-        "BatchMode=yes".into(),
-        "-o".into(),
-        "ConnectTimeout=5".into(),
-        "-o".into(),
-        "StrictHostKeyChecking=no".into(),
-        "-o".into(),
-        "LogLevel=ERROR".into(),
-    ]);
-    args.push(target);
-    args.push("echo ok".into());
-    let cmd_args = args;
+    let cmd_args = build_connection_test_args(server);
 
     match tokio::time::timeout(TEST_TIMEOUT, run_ssh_test(&cmd_args)).await {
         Ok(Ok(output)) => {
@@ -164,46 +148,28 @@ async fn test_password_auth(
     let password = password.ok_or("Password not provided")?;
 
     // 构造 ssh 命令参数(注意 -o 选项必须插在 destination 之前,见该函数注释)
-    let cmd_args = build_password_auth_cmd_args(server);
+    let cmd_args = build_connection_test_args(server);
 
-    // 平台分支:Windows 走 SSH_ASKPASS,其他平台走 stdin 注入
     #[cfg(windows)]
     return test_password_auth_windows(cmd_args, &password).await;
-    #[cfg(not(windows))]
-    test_password_auth_unix(cmd_args, &password).await
+    #[cfg(unix)]
+    return test_password_auth_unix(cmd_args, &password).await;
+    #[cfg(not(any(unix, windows)))]
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported).to_string())
 }
 
-/// 非 Windows 平台:`ssh` 能从 pipe stdin 正常读密码。
-#[cfg(not(windows))]
+#[cfg(unix)]
 async fn test_password_auth_unix(
     cmd_args: Vec<String>,
     password: &Zeroizing<String>,
 ) -> Result<(), String> {
-    let stdin_bytes = build_password_auth_stdin(password);
-
-    let mut child = command::r#async::Command::new("ssh")
-        .args(&cmd_args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("启动 ssh 失败: {e}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&stdin_bytes)
-            .await
-            .map_err(|e| format!("写入密码失败: {e}"))?;
+    let askpass = unix_askpass::Session::new(password).map_err(|e| e.to_string())?;
+    let mut cmd = askpass.command("ssh", &cmd_args);
+    match tokio::time::timeout(TEST_TIMEOUT, cmd.output()).await {
+        Ok(Ok(output)) => finalize_password_test_result(&output),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("Connection timeout".into()),
     }
-
-    let output = match tokio::time::timeout(TEST_TIMEOUT, child.output()).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => return Err(format!("读取 ssh 输出失败: {e}")),
-        Err(_) => return Err("Connection timeout".into()),
-    };
-
-    finalize_password_test_result(&output)
 }
 
 /// Windows 平台:用 SSH_ASKPASS 机制把密码递给 ssh,完全绕开 stdin/控制台。
@@ -277,85 +243,56 @@ fn finalize_password_test_result(output: &std::process::Output) -> Result<(), St
     }
 }
 
-/// 把密码编码成要写入 ssh stdin 的字节流:密码 UTF-8 + 换行。
-/// 独立成纯函数,便于单测断言"stdin 包含密码字面量 + 换行"。
-/// 仅 unix 分支实际调用(Windows 走 SSH_ASKPASS),但函数本身跨平台编译,
-/// 让 `build_password_auth_stdin_*` 单测可以在 Windows CI 上也跑。
-// Windows 上仅测试调用此函数,生产路径用 SSH_ASKPASS,加 dead_code 抑制
-#[cfg_attr(windows, allow(dead_code))]
-fn build_password_auth_stdin(password: &Zeroizing<String>) -> Zeroizing<Vec<u8>> {
-    let mut v = Zeroizing::new(Vec::with_capacity(password.len() + 1));
-    v.extend_from_slice(password.as_bytes());
-    v.push(b'\n');
-    v
-}
-
-/// 拼出 password 认证测试时给 ssh 子进程的完整 argv。
-///
-/// 与 `build_ssh_args` 不同:这里跳过首项 `"ssh"`(我们用
-/// `Command::new("ssh")` 显式派生),追加测试用 `-o` 选项和 `echo ok` 远端命令。
-///
-/// 关键选项含义:
-/// - `BatchMode=no`:允许 ssh 从 stdin / askpass 读密码(不走 askpass 时需要 stdin)
-/// - `PreferredAuthentications=password`:**只**声明想试 password,不带
-///   `keyboard-interactive`。否则 server 端 PAM 在 password 之后会触发
-///   kbd-interactive fallback,kbd-int 子 prompt 拿不到响应,会逐项重试
-///   并触发 `pam_faildelay`(~2s/次),累计 ~8-10s 顶满 `TEST_TIMEOUT`。
-/// - `KbdInteractiveAuthentication=no`:客户端能力开关,直接禁掉整个 kbd-int
-///   协议。光靠 `PreferredAuthentications` 不够——它只约束 password 子方法的
-///   prompt 次数,kbd-int 仍可走;两个开关都设才是 defense in depth。
-/// - `NumberOfPasswordPrompts=1`:password 子方法只允许 1 次重试。
-/// - `ConnectTimeout=5`:单次 TCP 连接超时。
-/// - `StrictHostKeyChecking=no`:不拦 known_hosts(测试场景下避免 host key
-///   变化导致误报,真实终端连接走别的路径)。
-/// - `LogLevel=ERROR`:抑制 host key 提示 / banner 等噪音。
-///
-/// `echo ok` 作为远端命令,严格匹配 stdout 判定成功(避免 banner / motd
-/// 末尾恰好含 "ok" 的误判)。
-///
-/// author: logic
-/// date: 2026-06-01
-fn build_password_auth_cmd_args(server: &SshServerInfo) -> Vec<String> {
-    // skip(1) 去掉 "ssh" 本身(Command::new 已指定),剩下
-    // ["-p","2222","user@host"]。-o 选项必须插在 destination 之前,
-    // 否则 SSH 把 -o 当作远程命令的一部分而非自身选项。
+/// 非交互测试必须重新握手，且在已有可信主机密钥通过校验后才能认证。
+fn build_connection_test_args(server: &SshServerInfo) -> Vec<String> {
+    // ssh 的选项须位于目标之前，派生子进程时已单独指定可执行文件。
     let mut args: Vec<String> = build_ssh_args(server).into_iter().skip(1).collect();
     let target = args.pop().unwrap();
+    match server.auth_type {
+        AuthType::Key => args.extend(["-o".into(), "BatchMode=yes".into()]),
+        // 只允许一次密码提示，避免键盘交互认证在后台等待无人应答的 PAM 提示。
+        AuthType::Password | AuthType::OneKey => args.extend([
+            "-o".into(),
+            "BatchMode=no".into(),
+            "-o".into(),
+            "PreferredAuthentications=password".into(),
+            "-o".into(),
+            "KbdInteractiveAuthentication=no".into(),
+            "-o".into(),
+            "NumberOfPasswordPrompts=1".into(),
+        ]),
+    }
     args.extend([
         "-o".into(),
-        "BatchMode=no".into(),
+        "StrictHostKeyChecking=yes".into(),
         "-o".into(),
-        "PreferredAuthentications=password".into(),
+        "UpdateHostKeys=no".into(),
         "-o".into(),
-        "KbdInteractiveAuthentication=no".into(),
-        "-o".into(),
-        "NumberOfPasswordPrompts=1".into(),
+        "ControlPath=none".into(),
         "-o".into(),
         "ConnectTimeout=5".into(),
         "-o".into(),
-        "StrictHostKeyChecking=no".into(),
-        "-o".into(),
         "LogLevel=ERROR".into(),
+        "--".into(),
+        target,
+        "echo ok".into(),
     ]);
-    args.push(target);
-    args.push("echo ok".into());
     args
 }
 
 async fn run_ssh_test(args: &[String]) -> Result<String, std::io::Error> {
     // 统一走 command::r#async 派生子进程,Windows 上会带 CREATE_NO_WINDOW,
     // 避免闪出控制台窗口(见 .clippy.toml 对 tokio::process::Command 的禁用)。
-    let output = command::r#async::Command::new(&args[0])
-        .args(&args[1..])
+    let output = command::r#async::Command::new("ssh")
+        .args(args)
+        .kill_on_drop(true)
         .output()
         .await?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
 
-    // 成功判定:进程退出码为 0,或远端 `echo ok` 的输出已回传(部分 sshpass
-    // 警告会让退出码非零,但 stdout 里仍含 "ok")。
-    if output.status.success() || stdout.contains("ok") {
+    if output.status.success() {
         Ok(stdout)
     } else {
         Err(std::io::Error::other(stderr))

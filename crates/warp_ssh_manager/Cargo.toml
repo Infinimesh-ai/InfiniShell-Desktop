@@ -12,7 +12,6 @@ chrono.workspace = true
 command.workspace = true
 diesel = { workspace = true, features = ["chrono", "sqlite"] }
 dirs.workspace = true
-futures-lite.workspace = true
 instant.workspace = true
 keyring.workspace = true
 log.workspace = true
@@ -26,6 +25,10 @@ tokio = { workspace = true, features = ["time", "rt-multi-thread"] }
 uuid.workspace = true
 infinishell_sync = { path = "../infinishell_sync" }
 zeroize = "1.8"
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["fs"] }
+tempfile.workspace = true
 
 [dev-dependencies]
 diesel = { workspace = true, features = ["chrono", "sqlite", "returning_clauses_for_sqlite_3_35"] }

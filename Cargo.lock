@@ -7297,11 +7297,19 @@ dependencies = [
 name = "infinishell_sftp"
 version = "0.1.0"
 dependencies = [
+ "command",
+ "dirs 6.0.0",
+ "dirs-sys 0.5.0",
+ "glob",
+ "hmac 0.12.1",
  "openssl-sys",
+ "sha1 0.10.6",
  "smol",
+ "ssh-key",
  "ssh2",
  "tempfile",
  "thiserror 2.0.20",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -16892,12 +16900,12 @@ dependencies = [
  "diesel",
  "diesel_migrations",
  "dirs 6.0.0",
- "futures-lite 1.13.0",
  "infinishell_sync",
  "instant",
  "keyring",
  "libsqlite3-sys",
  "log",
+ "nix 0.26.4",
  "persistence",
  "regex",
  "serde",

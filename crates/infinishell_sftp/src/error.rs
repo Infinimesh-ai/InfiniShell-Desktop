@@ -19,6 +19,15 @@ pub enum SftpError {
     #[error("连接失败: {0}")]
     ConnectionFailed(String),
 
+    #[error("不支持或无法读取主机信任配置")]
+    HostTrustUnavailable,
+
+    #[error("未登记主机密钥: {0}")]
+    HostKeyUnknown(String),
+
+    #[error("主机密钥已变更或撤销: {0}")]
+    HostKeyRejected(String),
+
     #[error("认证失败: {0}")]
     AuthFailed(String),
 

@@ -845,6 +845,7 @@ header.nav.scrolled {
 /* ---------- 特性区(编号 + 左字右图,交替) ---------- */
 .feat-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 32px;
 }
 .feat-card:hover {
@@ -1371,6 +1372,11 @@ pre.code .acc {
     flex-direction: column;
     gap: 2px;
 }
+@media (max-width: 520px) {
+    .mock-settings .set-sidebar {
+        display: none;
+    }
+}
 .set-sidebar .ss-search {
     display: flex;
     align-items: center;
@@ -1458,93 +1464,6 @@ pre.code .acc {
     margin: 0 0 16px;
     max-width: 52ch;
 }
-.set-content .sc-quickadd {
-    border: 1px solid var(--line);
-    background: var(--bg-2);
-    padding: 12px;
-    margin-bottom: 16px;
-}
-.set-content .sc-quickadd .qa-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-family: "JetBrains Mono", monospace;
-    font-size: 10.5px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--muted-2);
-    margin-bottom: 10px;
-}
-.set-content .sc-quickadd .qa-search {
-    color: var(--muted-2);
-    font-size: 10.5px;
-    text-transform: none;
-    letter-spacing: 0;
-}
-.chip-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-.chip-grid .pchip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 5px 9px;
-    border: 1px solid var(--line-2);
-    background: var(--surface);
-    font-size: 11px;
-    color: var(--ink-2);
-    opacity: 0;
-    animation: chip-in 0.3s ease forwards;
-}
-.chip-grid .pchip:hover {
-    border-color: var(--accent-line);
-    color: var(--ink);
-}
-.chip-grid .pchip:nth-child(1) {
-    animation-delay: 0.6s;
-}
-.chip-grid .pchip:nth-child(2) {
-    animation-delay: 0.68s;
-}
-.chip-grid .pchip:nth-child(3) {
-    animation-delay: 0.76s;
-}
-.chip-grid .pchip:nth-child(4) {
-    animation-delay: 0.84s;
-}
-.chip-grid .pchip:nth-child(5) {
-    animation-delay: 0.92s;
-}
-.chip-grid .pchip:nth-child(6) {
-    animation-delay: 1s;
-}
-.chip-grid .pchip:nth-child(7) {
-    animation-delay: 1.08s;
-}
-.chip-grid .pchip:nth-child(8) {
-    animation-delay: 1.16s;
-}
-.chip-grid .pchip .plus {
-    color: var(--accent);
-    font-weight: 600;
-}
-.chip-grid .pchip.more {
-    color: var(--muted);
-    border-style: dashed;
-}
-@keyframes chip-in {
-    from {
-        opacity: 0;
-        transform: translateY(3px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
 .set-form {
     border: 1px solid var(--line);
     background: var(--surface);

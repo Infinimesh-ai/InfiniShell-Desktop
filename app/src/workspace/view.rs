@@ -6875,7 +6875,12 @@ impl Workspace {
             );
             ctx.notify();
         });
-        self.check_for_changelog(ChangelogRequestType::UserAction, ctx);
+        if ChannelState::channel() == Channel::Oss {
+            let url = autoupdate::github::release_notes_url(ChannelState::app_version());
+            ctx.open_url(&url);
+        } else {
+            self.check_for_changelog(ChangelogRequestType::UserAction, ctx);
+        }
     }
 
     fn view_privacy_policy(&mut self, ctx: &mut ViewContext<Self>) {

@@ -5,14 +5,15 @@
 //! date: 2026-05-26
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use infinishell_sftp::Sftp;
-use infinishell_sftp::session::{AuthMethod, SftpSession};
-use infinishell_sftp::types::OpenOptions;
+use command::{Stdio, blocking::Command};
+use infinishell_sftp::session::{AuthMethod, HostTrust, SftpSession};
+use infinishell_sftp::types::{FileType, OpenOptions, RenameOptions};
+use infinishell_sftp::{Sftp, SftpError};
 use warp_ssh_manager::SshRepository;
 use warp_ssh_manager::secrets::SshSecretStore;
 use warp_ssh_manager::types::{AuthType, ResolvedSshAuth, SshServerInfo};
@@ -79,15 +80,79 @@ pub fn connect_from_server(
     secret_store: &dyn SshSecretStore,
 ) -> Result<SftpSession, SftpOpsError> {
     let resolved_auth = resolve_sftp_auth(server)?;
+    let trust = resolve_host_trust(server, &resolved_auth.username)?;
     let auth = build_auth_method(server, &resolved_auth, secret_store)?;
-    SftpSession::connect(
-        &server.host,
-        server.port,
-        &resolved_auth.username,
-        auth,
-        Some(CONNECT_TIMEOUT),
-    )
-    .map_err(|e| SftpOpsError::Connection(e.to_string()))
+    SftpSession::connect(&trust, &resolved_auth.username, auth, Some(CONNECT_TIMEOUT))
+        .map_err(connection_error)
+}
+
+fn connection_error(error: SftpError) -> SftpOpsError {
+    let message = match error {
+        SftpError::HostKeyUnknown(host) => crate::t!("sftp-host-key-unknown", host = host.as_str()),
+        SftpError::HostKeyRejected(host) => {
+            crate::t!("sftp-host-key-rejected", host = host.as_str())
+        }
+        SftpError::HostTrustUnavailable => crate::t!("sftp-host-trust-unavailable"),
+        other => other.to_string(),
+    };
+    SftpOpsError::Connection(message)
+}
+
+fn resolve_host_trust(server: &SshServerInfo, username: &str) -> Result<HostTrust, SftpOpsError> {
+    let unavailable = || connection_error(SftpError::HostTrustUnavailable);
+    // ssh -G 可展开用户配置的 Match exec。只传入主机和用户名，拒绝 shell 元字符。
+    let host = server
+        .host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .filter(|s| s.parse::<std::net::Ipv6Addr>().is_ok())
+        .unwrap_or(&server.host);
+    let valid_login_part = |name: &str| {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_@".contains(&c))
+    };
+    let valid_login = match username.split_once('\\') {
+        Some((domain, user)) => valid_login_part(domain) && valid_login_part(user),
+        None => valid_login_part(username),
+    };
+    if host.is_empty()
+        || host.starts_with('-')
+        || !host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_:".contains(&c))
+        || !valid_login
+    {
+        return Err(unavailable());
+    }
+
+    #[cfg(windows)]
+    let ssh = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .map(|p| p.join("System32").join("OpenSSH").join("ssh.exe"))
+        .ok_or_else(unavailable)?;
+    #[cfg(not(windows))]
+    let ssh = "ssh";
+    let output = Command::new(ssh)
+        .args([
+            "-G",
+            "-p",
+            &server.port.to_string(),
+            "-l",
+            username,
+            "--",
+            host,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| unavailable())?;
+    if !output.status.success() {
+        return Err(unavailable());
+    }
+    let config = std::str::from_utf8(&output.stdout).map_err(|_| unavailable())?;
+    HostTrust::from_openssh(config).map_err(connection_error)
 }
 
 fn resolve_sftp_auth(server: &SshServerInfo) -> Result<ResolvedSshAuth, SftpOpsError> {
@@ -173,11 +238,189 @@ pub fn rename(sftp: &Sftp, old_path: &Path, new_path: &Path) -> Result<(), SftpO
     Ok(())
 }
 
-/// 流式上传本地文件到远程
-///
-/// 使用临时文件模式：先上传到 .sftp_partial 后缀的临时路径，
-/// 完成后 rename 到目标路径，取消或失败时清理临时文件，
-/// 避免截断已有远程文件导致数据丢失。
+/// 同一目标在文件系统中只能有一个暂存目录，跨连接、跨进程也能协调。
+#[derive(Clone, Copy)]
+enum TransferDestination<'a> {
+    Local,
+    Remote(&'a Sftp),
+}
+
+impl TransferDestination<'_> {
+    fn path(self, path: PathBuf) -> PathBuf {
+        #[cfg(windows)]
+        if matches!(self, Self::Remote(_)) {
+            return normalize_remote_path(&path);
+        }
+        path
+    }
+
+    fn stage_file<F>(
+        self,
+        target: &Path,
+        cancel: &AtomicBool,
+        create: impl FnOnce(&Path) -> Result<F, SftpOpsError>,
+        copy: impl FnOnce(F) -> Result<(), SftpOpsError>,
+    ) -> Result<(), SftpOpsError> {
+        check_cancelled(cancel)?;
+        let name = target.file_name().ok_or_else(|| {
+            SftpOpsError::Operation(crate::t!(
+                "sftp-ops-target-name",
+                path = target.display().to_string()
+            ))
+        })?;
+        // 普通文件名沿用文件系统自身的大小写、规范化语义。长名称使用固定长度摘要。
+        let mut dir_name = std::ffi::OsString::from(".infinishell-sftp-");
+        if name.as_encoded_bytes().len() <= 220 {
+            dir_name.push(name);
+        } else {
+            let folded = name.to_string_lossy().to_lowercase();
+            dir_name.push(blake3::hash(folded.as_bytes()).to_hex().as_str());
+        }
+        let directory = self.path(target.with_file_name(dir_name));
+        let reserve = match self {
+            Self::Local => {
+                let mut builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt as _;
+                    builder.mode(0o700);
+                }
+                builder.create(&directory).map_err(SftpOpsError::from)
+            }
+            Self::Remote(sftp) => sftp
+                .create_dir_with_mode(&directory, 0o700)
+                .map_err(Into::into),
+        };
+        reserve.map_err(|e| {
+            SftpOpsError::Operation(crate::t!(
+                "sftp-ops-stage-reserve",
+                path = directory.display().to_string(),
+                error = e.to_string()
+            ))
+        })?;
+
+        let partial = self.path(directory.join("partial"));
+        let result = (|| {
+            let output = create(&partial)?;
+            // 写入方返回时已经关闭句柄，Windows 此时才可以移动或删除文件。
+            if let Err(e) = copy(output).and_then(|()| check_cancelled(cancel)) {
+                match self {
+                    Self::Local => fs::remove_file(&partial)?,
+                    Self::Remote(sftp) => sftp.remove_file(&partial)?,
+                }
+                return Err(e);
+            }
+            match self {
+                Self::Local => Ok(fs::rename(&partial, target)?),
+                Self::Remote(sftp) => {
+                    let backup = self.path(directory.join("original"));
+                    publish_remote(sftp, &partial, target, &backup)
+                }
+            }
+        })();
+        // 只删除空目录。提交或恢复失败时，保留新文件和仍在目录中的原件。
+        let cleanup = match self {
+            Self::Local => fs::remove_dir(&directory).map_err(SftpOpsError::from),
+            Self::Remote(sftp) => sftp.remove_dir(&directory).map_err(Into::into),
+        };
+        if let Err(cleanup_error) = cleanup {
+            let error = result.err().unwrap_or(cleanup_error);
+            return Err(SftpOpsError::Operation(crate::t!(
+                "sftp-ops-stage-retained",
+                path = directory.display().to_string(),
+                error = error.to_string()
+            )));
+        }
+        result
+    }
+}
+
+fn check_cancelled(cancel: &AtomicBool) -> Result<(), SftpOpsError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(SftpOpsError::Cancelled);
+    }
+    Ok(())
+}
+
+fn copy_transfer(
+    mut read: impl FnMut(&mut [u8]) -> Result<usize, SftpOpsError>,
+    mut write: impl FnMut(&[u8]) -> Result<(), SftpOpsError>,
+    total_size: u64,
+    progress: Option<&ProgressCallback>,
+    cancel: &AtomicBool,
+) -> Result<(), SftpOpsError> {
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut transferred = 0;
+    loop {
+        check_cancelled(cancel)?;
+        let n = read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        write(&buf[..n])?;
+        transferred += n as u64;
+        if let Some(cb) = progress {
+            cb(transferred, total_size);
+        }
+    }
+}
+
+fn publish_remote(
+    sftp: &Sftp,
+    partial: &Path,
+    target: &Path,
+    backup: &Path,
+) -> Result<(), SftpOpsError> {
+    let overwrite = RenameOptions {
+        overwrite: true,
+        ..Default::default()
+    };
+    if let Err(e) = sftp.rename(partial, target, overwrite) {
+        // 有些 SFTP v3 服务器拒绝替换。响应丢失、目标为目录或类型不明时，保留现场。
+        if !sftp
+            .lstat(partial)
+            .is_ok_and(|m| m.file_type == FileType::File)
+            || !sftp
+                .lstat(target)
+                .is_ok_and(|m| matches!(m.file_type, FileType::File | FileType::Symlink))
+        {
+            return Err(e.into());
+        }
+        replace_with_backup(
+            partial,
+            target,
+            backup,
+            |from, to| Ok(sftp.rename(from, to, RenameOptions::default())?),
+            |path| Ok(sftp.remove_file(path)?),
+        )?;
+    }
+    Ok(())
+}
+
+fn replace_with_backup(
+    partial: &Path,
+    target: &Path,
+    backup: &Path,
+    rename_without_overwrite: impl Fn(&Path, &Path) -> Result<(), SftpOpsError>,
+    remove_backup: impl FnOnce(&Path) -> Result<(), SftpOpsError>,
+) -> Result<(), SftpOpsError> {
+    rename_without_overwrite(target, backup)?;
+    if let Err(install_error) = rename_without_overwrite(partial, target) {
+        // 外部程序可能已占用目标。回滚同样禁止覆盖，新旧文件均可从暂存目录找回。
+        if let Err(restore_error) = rename_without_overwrite(backup, target) {
+            return Err(SftpOpsError::Operation(crate::t!(
+                "sftp-ops-stage-restore",
+                path = backup.display().to_string(),
+                install = install_error.to_string(),
+                restore = restore_error.to_string()
+            )));
+        }
+        return Err(install_error);
+    }
+    remove_backup(backup)
+}
+
+/// 流式上传，收到写入与关闭确认后才替换目标。
 pub fn upload_file_streaming(
     sftp: &Sftp,
     local_path: &Path,
@@ -185,128 +428,27 @@ pub fn upload_file_streaming(
     progress_cb: Option<&ProgressCallback>,
     cancel_flag: &AtomicBool,
 ) -> Result<(), SftpOpsError> {
-    let mut local_file =
-        fs::File::open(local_path).map_err(|e| SftpOpsError::LocalIo(e.to_string()))?;
-    let total_size = local_file.metadata().map(|m| m.len()).unwrap_or(0);
-
-    // 使用临时路径上传，避免截断已有文件
-    let remote_display = remote_path.display();
-    let temp_remote_path = PathBuf::from(format!("{remote_display}.sftp_partial"));
-    let mut remote_file = sftp.open(&temp_remote_path, OpenOptions::write())?;
-
-    const CHUNK_SIZE: usize = 32 * 1024;
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut transferred: u64 = 0;
-
-    let result = (|| -> Result<(), SftpOpsError> {
-        loop {
-            if cancel_flag.load(Ordering::SeqCst) {
-                return Err(SftpOpsError::Cancelled);
-            }
-            let n = std::io::Read::read(&mut local_file, &mut buf)
-                .map_err(|e| SftpOpsError::LocalIo(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
-            remote_file.write_all(&buf[..n])?;
-            transferred += n as u64;
-            if let Some(cb) = progress_cb {
-                cb(transferred, total_size);
-            }
-        }
-        remote_file.flush()?;
-        Ok(())
-    })();
-
-    match &result {
-        Ok(()) => {
-            // 上传成功：rename 临时文件到目标路径
-            let rename_result = sftp.rename(
-                &temp_remote_path,
-                remote_path,
-                infinishell_sftp::types::RenameOptions {
-                    overwrite: true,
-                    atomic: false,
-                    native: false,
-                },
-            );
-
-            // 部分服务器不支持 OVERWRITE 标志，使用备份重命名策略避免数据丢失
-            let rename_result = match rename_result {
-                Ok(()) => Ok(()),
-                Err(_) => {
-                    let remote_display = remote_path.display();
-                    let backup_path = PathBuf::from(format!("{remote_display}.sftp_backup"));
-                    let backup_created = sftp
-                        .rename(
-                            remote_path,
-                            &backup_path,
-                            infinishell_sftp::types::RenameOptions {
-                                overwrite: false,
-                                atomic: false,
-                                native: false,
-                            },
-                        )
-                        .is_ok();
-
-                    match sftp.rename(
-                        &temp_remote_path,
-                        remote_path,
-                        infinishell_sftp::types::RenameOptions {
-                            overwrite: false,
-                            atomic: false,
-                            native: false,
-                        },
-                    ) {
-                        Ok(()) => {
-                            if backup_created {
-                                let _ = sftp.remove_file(&backup_path);
-                            }
-                            Ok(())
-                        }
-                        Err(e) => {
-                            // 重命名失败：恢复备份
-                            if backup_created {
-                                let _ = sftp.rename(
-                                    &backup_path,
-                                    remote_path,
-                                    infinishell_sftp::types::RenameOptions {
-                                        overwrite: false,
-                                        atomic: false,
-                                        native: false,
-                                    },
-                                );
-                            }
-                            Err(e)
-                        }
-                    }
-                }
-            };
-
-            if let Err(e) = rename_result {
-                // rename 失败时保留远程临时文件，避免数据丢失
-                let temp_display = temp_remote_path.display();
-                return Err(SftpOpsError::Operation(crate::t!(
-                    "sftp-ops-rename-remote-temporary",
-                    error = e.to_string(),
-                    path = temp_display.to_string()
-                )));
-            }
-        }
-        Err(_) => {
-            // 取消或失败：清理临时文件
-            let _ = sftp.remove_file(&temp_remote_path);
-        }
-    }
-
-    result
+    let mut source = fs::File::open(local_path)?;
+    let size = source.metadata().map(|m| m.len()).unwrap_or(0);
+    TransferDestination::Remote(sftp).stage_file(
+        remote_path,
+        cancel_flag,
+        |path| Ok(sftp.open(path, OpenOptions::create_new())?),
+        |mut output| {
+            copy_transfer(
+                |buf| Ok(source.read(buf)?),
+                |buf| Ok(output.write_all(buf)?),
+                size,
+                progress_cb,
+                cancel_flag,
+            )?;
+            output.flush()?;
+            Ok(output.close()?)
+        },
+    )
 }
 
-/// 流式下载远程文件到本地
-///
-/// 使用临时文件模式：先写入 .sftp_partial 后缀的临时文件，
-/// 完成后 rename 到目标路径，取消或失败时清理临时文件，
-/// 避免截断已有本地文件导致数据丢失。
+/// 流式下载，在同一文件系统中提交已关闭的暂存文件。
 pub fn download_file_streaming(
     sftp: &Sftp,
     remote_path: &Path,
@@ -314,68 +456,31 @@ pub fn download_file_streaming(
     progress_cb: Option<&ProgressCallback>,
     cancel_flag: &AtomicBool,
 ) -> Result<(), SftpOpsError> {
-    let mut remote_file = sftp.open(remote_path, OpenOptions::read())?;
-    let metadata = remote_file.stat()?;
-    let total_size = metadata.size;
-
+    let mut source = sftp.open(remote_path, OpenOptions::read())?;
+    let size = source.stat()?.size;
     if let Some(parent) = local_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| SftpOpsError::LocalIo(e.to_string()))?;
+        fs::create_dir_all(parent)?;
     }
-
-    // 使用临时路径下载，避免截断已有文件
-    let local_display = local_path.display();
-    let temp_local_path = PathBuf::from(format!("{local_display}.sftp_partial"));
-    let mut local_file =
-        fs::File::create(&temp_local_path).map_err(|e| SftpOpsError::LocalIo(e.to_string()))?;
-
-    const CHUNK_SIZE: usize = 32 * 1024;
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut transferred: u64 = 0;
-
-    let result = (|| -> Result<(), SftpOpsError> {
-        loop {
-            if cancel_flag.load(Ordering::SeqCst) {
-                return Err(SftpOpsError::Cancelled);
-            }
-            let n = remote_file.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            local_file
-                .write_all(&buf[..n])
-                .map_err(|e| SftpOpsError::LocalIo(e.to_string()))?;
-            transferred += n as u64;
-            if let Some(cb) = progress_cb {
-                cb(transferred, total_size);
-            }
-        }
-        local_file
-            .flush()
-            .map_err(|e| SftpOpsError::LocalIo(e.to_string()))?;
-        Ok(())
-    })();
-
-    match &result {
-        Ok(()) => {
-            // 下载成功：rename 临时文件到目标路径
-            if let Err(e) = fs::rename(&temp_local_path, local_path) {
-                // rename 失败时保留本地临时文件，避免数据丢失
-                let temp_display = temp_local_path.display();
-                return Err(SftpOpsError::LocalIo(crate::t!(
-                    "sftp-ops-rename-downloaded-temporary",
-                    error = e.to_string(),
-                    path = temp_display.to_string()
-                )));
-            }
-        }
-        Err(_) => {
-            // 取消或失败：清理临时文件
-            let _ = fs::remove_file(&temp_local_path);
-        }
-    }
-
-    result
+    TransferDestination::Local.stage_file(
+        local_path,
+        cancel_flag,
+        |path| Ok(fs::File::create_new(path)?),
+        |mut output| {
+            copy_transfer(
+                |buf| Ok(source.read(buf)?),
+                |buf| Ok(output.write_all(buf)?),
+                size,
+                progress_cb,
+                cancel_flag,
+            )?;
+            Ok(output.flush()?)
+        },
+    )
 }
+
+#[cfg(test)]
+#[path = "sftp_transfer_tests.rs"]
+mod transfer_tests;
 
 /// 递归上传本地目录到远程
 pub fn upload_dir_recursive(

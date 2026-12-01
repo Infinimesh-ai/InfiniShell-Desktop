@@ -399,7 +399,7 @@ jobs:
         test(ai::byop_compaction::recovery::tests::) |
         test(ai::blocklist::controller::compaction_tests::) |
         test(ai::blocklist::controller::compaction_crash_tests::) |
-        test(autoupdate::) |
+        test(sftp_manager::) | test(autoupdate::) |
         test(ai::blocklist::controller::response_stream::model_routing_tests::) |
         test(ai::blocklist::block::cli::) |
         test(persistence::sqlite::tests::) |
@@ -624,12 +624,12 @@ jobs:
               -p warp_logging --lib
           } 2>&1 | tee "$UPSTREAM_ESSENCE_LOG_DIR/zip-tests.log"
 
-      - name: 测试窗口迁移与同步错误类型
+      - name: 测试窗口迁移、同步错误与 SSH/SFTP
         shell: bash
         run: |
           set -euo pipefail
           cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 \
-            -p warpui_core -p persistence -p infinishell_sync -p warp_ssh_manager --lib \
+            -p warpui_core -p persistence -p infinishell_sync -p warp_ssh_manager -p infinishell_sftp --lib \
             2>&1 | tee "$UPSTREAM_ESSENCE_LOG_DIR/zap-crate-tests.log"
 
       - name: 测试 v2 补全路径边界

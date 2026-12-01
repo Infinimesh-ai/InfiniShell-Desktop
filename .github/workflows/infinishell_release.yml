@@ -1,4 +1,4 @@
-# InfiniShell 发布流水线 — 在 openWarp 分支上 push tag (v*) 即触发
+# InfiniShell 发布流水线 — 推送版本标签 (v*) 即触发
 #
 # 与上游 create_release.yml 的差异:
 # - CI 桌面客户端仅构建 Windows x64 + Linux x86_64;macOS 桌面只支持
@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.compute_tag.outputs.tag }}
-      release_branch: ${{ steps.compute_tag.outputs.branch }}
+      release_sha: ${{ steps.compute_tag.outputs.sha }}
       release_name: ${{ steps.get-config.outputs.release_base_name }} ${{ steps.compute_tag.outputs.tag }}
     steps:
       # fetch-depth: 0 让 git-cliff 能看到完整 tag/commit 历史;
@@ -64,7 +64,7 @@ jobs:
           config_file: ${{ env.CONFIG_FILE }}
           channel: ${{ env.CHANNEL }}
 
-      - name: Compute release tag and branch
+      - name: Compute release tag and commit
         id: compute_tag
         shell: bash
         run: |
@@ -72,16 +72,16 @@ jobs:
           # workflow_dispatch:GITHUB_REF=refs/heads/<branch>,无 tag,生成临时 tag
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            BRANCH="$TAG"
           else
             # 保持与正式版本相同的 plist/package 版本格式；是否为
             # Pre-release 由 GitHub Release 元数据表达，不向版本号塞非数字段。
             TAG="v0.$(date +%Y.%m.%d.%H.%M).oss_01"
-            BRANCH="${GITHUB_REF#refs/heads/}"
           fi
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "branch=$BRANCH" >> $GITHUB_OUTPUT
-          echo "Release tag: $TAG / build ref: $BRANCH"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # 所有打包任务及 Draft 使用本次检出的同一提交。
+          SHA=$(git rev-parse HEAD)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG / commit: $SHA"
 
       # 只把 GitHub 上实际发布过的 Latest Release 当作 changelog 基线。
       # 失败、撤回或仅保留审计用途的 tag 不代表用户拿到过该版本,不能截断发布说明。
@@ -97,7 +97,7 @@ jobs:
             echo "Latest published release $PREV is not an ancestor of HEAD" >&2
             exit 1
           fi
-          echo "prev=$PREV" >> $GITHUB_OUTPUT
+          echo "prev=$PREV" >> "$GITHUB_OUTPUT"
           echo "Previous published release tag: ${PREV:-<none, first release>}"
 
       # 用官方推荐的 orhun/git-cliff-action 生成「上个 tag 到 HEAD」的变更说明。
@@ -163,7 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          ref: ${{ needs.prepare_metadata.outputs.release_branch }}
+          ref: ${{ needs.prepare_metadata.outputs.release_sha }}
 
       - uses: ./.github/actions/prepare_environment
         with:
@@ -209,7 +209,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          ref: ${{ needs.prepare_metadata.outputs.release_branch }}
+          ref: ${{ needs.prepare_metadata.outputs.release_sha }}
 
       - name: Free up disk space
         shell: bash
@@ -313,7 +313,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          ref: ${{ needs.prepare_metadata.outputs.release_branch }}
+          ref: ${{ needs.prepare_metadata.outputs.release_sha }}
 
       - uses: ./.github/actions/prepare_environment
         with:
@@ -368,7 +368,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          ref: ${{ needs.prepare_metadata.outputs.release_branch }}
+          ref: ${{ needs.prepare_metadata.outputs.release_sha }}
 
       - name: Test remote-server manifest script
         run: python3 -m unittest script/test_prepare_bundled_remote_server_resources.py
@@ -412,7 +412,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          ref: ${{ needs.prepare_metadata.outputs.release_branch }}
+          ref: ${{ needs.prepare_metadata.outputs.release_sha }}
 
       - name: Download bundled remote-server resources
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -472,7 +472,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          ref: ${{ needs.prepare_metadata.outputs.release_branch }}
+          ref: ${{ needs.prepare_metadata.outputs.release_sha }}
 
       - name: Download bundled remote-server resources
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -540,9 +540,7 @@ jobs:
       # 直接进入 staging(`bundle_install` → 复制二进制 + resources)+ rpmbuild。
       # 与 deb 同一台 ubuntu-22.04 runner 上跑,共享 host glibc 链接的产物;
       # 用 Fedora 26+ / RHEL 8+ 上的 RPM 4.13+ 安装(spec 用了 boolean dep 语法)。
-      # continue-on-error: 即便 rpmbuild 失败也不应阻塞 AppImage/deb 已经成功的发布。
       - name: Build RPM package (reuse release-lto binary)
-        continue-on-error: true
         run: script/bundle --skip-build --channel "$CHANNEL" --arch x86_64 --packages rpm
         shell: bash
         env:
@@ -559,9 +557,7 @@ jobs:
       #   - `cargo about generate` 只读 Cargo.lock 元数据生成第三方 license,
       #     不触发任何 Rust 代码编译。
       # makepkg 拒绝 root 运行(EUID==0),必须切到非 root 用户。
-      # continue-on-error: Arch 工具链炸了不影响 AppImage/deb 发布。
       - name: Build Arch package (reuse release-lto binary)
-        continue-on-error: true
         run: |
           set -euo pipefail
           # 用 host runner 用户的 uid/gid 在容器里建 builder,免去 chown 整棵
@@ -573,7 +569,7 @@ jobs:
           # script/bundle 看到该变量后会 `echo ... >> "$GITHUB_OUTPUT"`,
           # 而容器里没有 GITHUB_OUTPUT,redirect 到空字符串触发 `set -e` 退出,
           # Arch 包根本就构建不出来(见 run 26153630745)。
-          # 我们也不需要该步骤的 step outputs —— 它 continue-on-error,
+          # 该步骤不需要单独输出目录，
           # packages_dir 由前面 AppImage 步骤的 bundle_app.outputs 提供。
           docker run --rm \
             -v "$PWD:/work" \
@@ -646,15 +642,56 @@ jobs:
           echo "---- release-body.md ----"
           cat ./release-body.md
 
-      - name: List downloaded files
-        run: ls -lh dist
+      - name: Verify the complete CI asset set
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare_metadata.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          deb_version="${version/oss_/oss.}"
+          expected=(
+            InfiniShellSetup.exe InfiniShell-x86_64.AppImage
+            "infinishell_${deb_version}_amd64.deb"
+            "infinishell-${version}-1.x86_64.rpm"
+            "infinishell-${version}-1-x86_64.pkg.tar.zst"
+            infinishell-{linux,macos}-{aarch64,x86_64}.tar.gz
+            infinishell-windows-{aarch64,x86_64}.zip
+          )
+          cd dist
+          shopt -s dotglob nullglob
+          actual=(*)
+          diff -u <(printf '%s\n' "${expected[@]}" | sort) <(printf '%s\n' "${actual[@]}" | sort)
+          for asset in "${expected[@]}"; do
+            if [[ ! -f "$asset" || -L "$asset" || ! -s "$asset" ]]; then
+              echo "::error::Invalid or empty release asset: $asset"
+              exit 1
+            fi
+          done
+          sha256sum -- "${expected[@]}"
+
+      - name: Recheck the tagged commit before creating the draft
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare_metadata.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.prepare_metadata.outputs.release_sha }}
+        run: |
+          set -euo pipefail
+          actual=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits" \
+            -f sha="refs/tags/$RELEASE_TAG" -F per_page=1 --jq '.[0].sha')
+          if [[ "$actual" != "$RELEASE_SHA" ]]; then
+            echo "::error::Release tag $RELEASE_TAG now resolves to $actual, expected $RELEASE_SHA"
+            exit 1
+          fi
 
       - name: Create GitHub draft release with CI assets
         uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631 # v2.2.2
         with:
           name: ${{ needs.prepare_metadata.outputs.release_name }}
           tag_name: ${{ needs.prepare_metadata.outputs.release_tag }}
+          target_commitish: ${{ needs.prepare_metadata.outputs.release_sha }}
           body_path: ./release-body.md
           draft: true
           prerelease: true

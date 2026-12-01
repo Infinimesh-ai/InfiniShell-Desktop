@@ -112,6 +112,7 @@ pub struct OpenOptions {
     pub write: Option<WriteMode>,
     pub create: bool,
     pub truncate: bool,
+    pub exclusive: bool,
     pub mode: Option<u32>,
     pub file_type: OpenFileType,
 }
@@ -124,6 +125,7 @@ impl OpenOptions {
             write: None,
             create: false,
             truncate: false,
+            exclusive: false,
             mode: None,
             file_type: OpenFileType::File,
         }
@@ -136,6 +138,7 @@ impl OpenOptions {
             write: Some(WriteMode::Write),
             create: true,
             truncate: true,
+            exclusive: false,
             mode: Some(0o644),
             file_type: OpenFileType::File,
         }
@@ -148,6 +151,7 @@ impl OpenOptions {
             write: Some(WriteMode::Append),
             create: true,
             truncate: false,
+            exclusive: false,
             mode: Some(0o644),
             file_type: OpenFileType::File,
         }
@@ -160,6 +164,7 @@ impl OpenOptions {
             write: Some(WriteMode::Write),
             create: true,
             truncate: false,
+            exclusive: true,
             mode: Some(0o644),
             file_type: OpenFileType::File,
         }

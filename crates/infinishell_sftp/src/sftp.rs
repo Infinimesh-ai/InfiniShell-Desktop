@@ -35,8 +35,13 @@ impl Sftp {
 
     /// 创建目录
     pub fn create_dir(&self, path: &Path) -> Result<(), SftpError> {
+        self.create_dir_with_mode(path, 0o755)
+    }
+
+    /// 以指定权限独占创建目录，路径已存在时由服务器返回错误。
+    pub fn create_dir_with_mode(&self, path: &Path, mode: i32) -> Result<(), SftpError> {
         let sftp = self.inner.lock().unwrap();
-        sftp.mkdir(path, 0o755)?;
+        sftp.mkdir(path, mode)?;
         Ok(())
     }
 

@@ -140,7 +140,7 @@ agent-management-loading-cloud-runs = 正在加载智能体运行
 # =============================================================================
 
 workspace-menu-update-warp-manually = 手动更新 InfiniShell
-workspace-menu-whats-new = 最新变化
+workspace-menu-whats-new = 版本说明
 workspace-menu-settings = 设置
 workspace-menu-keyboard-shortcuts = 快捷键
 workspace-application-menu-tooltip = 应用菜单
@@ -1931,7 +1931,7 @@ keybinding-desc-workspace-toggle-notifications-off = 关闭通知
 # 更新 / 更新日志
 keybinding-desc-workspace-update-and-relaunch = 安装更新并重启
 keybinding-desc-workspace-check-for-updates = 检查更新
-keybinding-desc-workspace-view-changelog = 查看最新更新日志
+keybinding-desc-workspace-view-changelog = 查看版本说明
 
 # 资源中心 / Drive 导出 / CLI
 keybinding-desc-workspace-toggle-resource-center = 切换资源中心
@@ -2641,7 +2641,7 @@ slash-cmd-init-desc = 生成或更新 AGENTS.md 文件
 slash-cmd-open-project-rules-desc = 打开项目规则文件（AGENTS.md）
 slash-cmd-open-mcp-servers-desc = 打开 MCP 服务器
 slash-cmd-open-settings-file-desc = 打开设置文件（TOML）
-slash-cmd-changelog-desc = 打开最新更新日志
+slash-cmd-changelog-desc = 打开版本说明
 slash-cmd-feedback-desc = 发送反馈
 slash-cmd-open-repo-desc = 切换到另一个已索引的仓库
 slash-cmd-open-rules-desc = 查看你的全部全局规则与项目规则
@@ -5288,8 +5288,10 @@ sftp-backend-read = 读取失败：{ $error }
 sftp-backend-write = 写入失败：{ $error }
 sftp-backend-flush = 刷新失败：{ $error }
 sftp-ops-resolve-auth = 解析认证失败：{ $error }
-sftp-ops-rename-remote-temporary = 重命名远程临时文件失败：{ $error }。临时文件：{ $path }
-sftp-ops-rename-downloaded-temporary = 重命名失败：{ $error }。已下载的临时文件保留在：{ $path }
+sftp-ops-target-name = 请为传输目标指定文件名：{ $path }
+sftp-ops-stage-reserve = 无法为本次传输创建暂存目录 { $path }。如果目录已存在，请检查是否有正在进行或中断的传输。{ $error }
+sftp-ops-stage-retained = 请在重试前检查暂存目录 { $path }。如果其中留有文件，partial 是传输的数据，original 是目标原件。{ $error }
+sftp-ops-stage-restore = 新文件写入失败（{ $install }），原件也未能恢复（{ $restore }）。请检查原件路径 { $path }。
 sftp-ops-read-password = 读取密码失败：{ $error }
 sftp-ops-password-not-stored = 服务器 { $host } 未存储密码
 sftp-ops-key-path-missing = 已选择密钥认证，但未指定密钥路径
@@ -6035,3 +6037,7 @@ terminal-rewind-in-progress = 正在回退，已保留草稿和排队提示。�
 ai-long-response-scroll = 较长回复（可滚动阅读）
 ai-long-response-expand = 较长回复（点击展开）
 ai-error-repeated-response = 回复持续重复，已停止生成并保留收到的内容。请重新发送消息重试。
+
+sftp-host-key-unknown = SFTP 已在认证前停止。请向管理员核对主机指纹 { $host }，将已确认的密钥登记到 OpenSSH 的 known_hosts 文件后重新连接。
+sftp-host-key-rejected = 主机密钥已变更或撤销，SFTP 已在认证前停止。请联系管理员核实 { $host }。
+sftp-host-trust-unavailable = SFTP 无法验证主机身份。请检查 OpenSSH 是否已安装、known_hosts 文件是否可读。使用跳板机、独立撤销列表等不支持的配置时，请使用 OpenSSH 的 SFTP 客户端。

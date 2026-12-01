@@ -13,7 +13,7 @@ use warpui::elements::{
 };
 use warpui::platform::Cursor;
 
-use crate::sftp_manager::browser::SftpBrowserAction;
+use crate::sftp_manager::browser::{SftpBrowserAction, render_copy_error_button};
 use crate::sftp_manager::types::{TransferDirection, TransferState, TransferTask};
 use crate::ui_components::icons::Icon;
 
@@ -153,6 +153,13 @@ fn render_transfer_row(task: &TransferTask, appearance: &Appearance) -> Box<dyn 
         .with_child(dir_icon)
         .with_child(Shrinkable::new(1.0, name_el).finish())
         .with_child(state_el);
+
+    if matches!(task.state, TransferState::Failed(_)) {
+        top_row.add_child(render_copy_error_button(
+            SftpBrowserAction::CopyTransferError(task.id),
+            appearance,
+        ));
+    }
 
     // 传输中的任务显示取消按钮
     if matches!(task.state, TransferState::InProgress) {

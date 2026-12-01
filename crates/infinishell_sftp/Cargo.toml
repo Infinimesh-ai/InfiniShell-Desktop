@@ -6,10 +6,20 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+dirs.workspace = true
+glob = "0.3"
+hmac = "0.12"
+sha1 = "0.10"
+ssh-key = { version = "=0.7.0-rc.11", default-features = false, features = ["std", "ecdsa"] }
 ssh2 = { version = "0.9", features = ["openssl-on-win32"] }
 openssl-sys = { version = "*", features = ["vendored"] }
 smol = "2"
 thiserror = "2"
 
+[target.'cfg(windows)'.dependencies]
+dirs-sys = "0.5"
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
+
 [dev-dependencies]
+command.workspace = true
 tempfile = "3"

@@ -15,7 +15,9 @@ use warpui::platform::WindowStyle;
 
 use super::browser::{SftpBrowserAction, SftpBrowserView};
 use super::sftp_backend::{InMemorySftpBackend, SftpBackend};
-use super::types::{ConnectionState, Dialog, FileEntryType, TransferDirection, TransferState};
+use super::types::{
+    ConnectionState, Dialog, FileEntryType, TransferDirection, TransferState, TransferTask,
+};
 use crate::settings_view::keybindings::KeybindingChangedNotifier;
 use crate::test_util::settings::initialize_settings_for_tests;
 
@@ -1432,7 +1434,6 @@ fn test_cancel_transfer_sets_cancelled_flag() {
 
         // 手动添加一个传输任务
         view.update(&mut app, |v, ctx| {
-            use super::types::TransferTask;
             let task = TransferTask::new(
                 42,
                 PathBuf::from("/remote.txt"),
@@ -1455,6 +1456,39 @@ fn test_cancel_transfer_sets_cancelled_flag() {
     });
 }
 
+#[test]
+fn copy_failed_transfer_and_connection_keeps_complete_selected_error() {
+    warpui::App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (_, view, _temp) = create_connected_view(&mut app, &[]);
+        let recover = format!(
+            "上传未完成，原件位于 /{}/original",
+            "目录 with spaces/".repeat(18)
+        );
+        let fingerprint = "主机 SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG";
+        view.update(&mut app, |view, ctx| {
+            for (id, message) in [(31, "另一项传输"), (7, recover.as_str())] {
+                let mut task = TransferTask::new(
+                    id,
+                    "/source".into(),
+                    "/target".into(),
+                    TransferDirection::Upload,
+                    0,
+                );
+                task.state = TransferState::Failed(message.to_owned());
+                view.transfers.push(task);
+            }
+            view.handle_action(&SftpBrowserAction::CopyTransferError(7), ctx);
+            assert_eq!(ctx.clipboard().read().plain_text, recover);
+            view.handle_action(&SftpBrowserAction::CopyTransferError(99), ctx);
+            assert_eq!(ctx.clipboard().read().plain_text, recover);
+            view.connection = ConnectionState::Failed(fingerprint.to_owned());
+            view.handle_action(&SftpBrowserAction::CopyConnectionError, ctx);
+            assert_eq!(ctx.clipboard().read().plain_text, fingerprint);
+        });
+    });
+}
+
 /// 验证传输面板 render 不 panic
 #[test]
 fn test_transfer_panel_renders_with_tasks() {
@@ -1463,7 +1497,6 @@ fn test_transfer_panel_renders_with_tasks() {
         let (_, view, _temp) = create_connected_view(&mut app, &[]);
 
         view.update(&mut app, |v, ctx| {
-            use super::types::TransferTask;
             let task = TransferTask::new(
                 1,
                 PathBuf::from("/file.txt"),
@@ -1733,7 +1766,6 @@ fn test_render_with_all_overlays_connected() {
                 is_dirs: vec![false],
             });
             // 添加传输任务
-            use super::types::TransferTask;
             v.transfers.push(TransferTask::new(
                 1,
                 PathBuf::from("/file.txt"),

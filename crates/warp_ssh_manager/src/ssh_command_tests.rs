@@ -4,7 +4,7 @@
 //! 覆盖范围:
 //! - `build_ssh_args` / `build_ssh_command_line` 参数构建
 //! - `test_connection` 在缺密码 / 错认证类型时的错误路径
-//! - `build_password_auth_stdin` 字节流构造(顺带覆盖 stdin 注入的关键安全路径)
+//! - Unix askpass 对原生口令提示的限定与一次性交付
 //!
 //! 注意:实际派生 ssh 子进程的端到端测试在 `app/src/ssh_manager/server_view.rs` 的
 //! 集成测试 / 手测里覆盖 — 单测不做网络连接。
@@ -139,9 +139,8 @@ fn test_connection_key_auth_uses_batch_mode() {
     let mut s = server();
     s.auth_type = AuthType::Key;
     s.key_path = Some("/home/user/.ssh/id_rsa".into());
-    // 对于密钥认证,应该走 BatchMode=yes 路径(由 run_ssh_test 携带);
-    // 这里只验证 build_ssh_args 带了 -i 和 key_path。
-    let args = build_ssh_args(&s);
+    let args = build_connection_test_args(&s);
+    assert!(args.windows(2).any(|pair| pair == ["-o", "BatchMode=yes"]));
     assert!(args.contains(&"-i".to_string()));
     assert!(args.contains(&"/home/user/.ssh/id_rsa".to_string()));
 }
@@ -154,37 +153,6 @@ fn connection_status_equality() {
     assert_ne!(ConnectionStatus::Online, ConnectionStatus::Offline);
     assert_ne!(ConnectionStatus::Online, ConnectionStatus::Unknown);
     assert_ne!(ConnectionStatus::Offline, ConnectionStatus::Unknown);
-}
-
-// -------- 密码 stdin 注入安全相关 --------
-
-/// 验证 `build_password_auth_stdin` 把密码 + 换行正确编码。
-/// 这是密码泄露修复的关键:必须确认写进 ssh stdin 的字节流就是密码字面量 +
-/// `\n`,而不是任何会让密码意外走 argv / 环境变量 / 临时文件的形态。
-#[test]
-fn build_password_auth_stdin_contains_password_with_newline() {
-    let password: Zeroizing<String> = Zeroizing::new("s3cret-pass".into());
-    let bytes = build_password_auth_stdin(&password);
-    assert_eq!(&*bytes, b"s3cret-pass\n");
-}
-
-/// 边界:空密码仍要写一个 `\n`,这样 ssh 会立即拿到 EOF 并判定认证失败
-/// (而不是卡在等待 prompt 的状态)。
-#[test]
-fn build_password_auth_stdin_empty_password_still_has_newline() {
-    let password: Zeroizing<String> = Zeroizing::new(String::new());
-    let bytes = build_password_auth_stdin(&password);
-    assert_eq!(&*bytes, b"\n");
-}
-
-/// Unicode 密码:走 UTF-8 字节原样写入。
-#[test]
-fn build_password_auth_stdin_unicode_password() {
-    let password: Zeroizing<String> = Zeroizing::new("密码🔐".into());
-    let bytes = build_password_auth_stdin(&password);
-    let mut expected = "密码🔐".as_bytes().to_vec();
-    expected.push(b'\n');
-    assert_eq!(&*bytes, expected.as_slice());
 }
 
 /// 回归:`build_ssh_args` 不应再带 `sshpass`,防止有人误把它加回 cmd_args
@@ -215,7 +183,7 @@ fn build_ssh_args_does_not_emit_sshpass() {
 #[test]
 fn password_auth_args_no_keyboard_interactive() {
     let s = server();
-    let args = build_password_auth_cmd_args(&s);
+    let args = build_connection_test_args(&s);
     let joined = args.join(" ");
     assert!(
         !joined.contains("keyboard-interactive"),
@@ -244,7 +212,7 @@ fn password_auth_args_no_keyboard_interactive() {
 #[test]
 fn password_auth_args_disable_kbd_interactive() {
     let s = server();
-    let args = build_password_auth_cmd_args(&s);
+    let args = build_connection_test_args(&s);
     let joined = args.join(" ");
     assert!(
         joined.contains("KbdInteractiveAuthentication=no"),
@@ -258,7 +226,7 @@ fn password_auth_args_disable_kbd_interactive() {
 #[test]
 fn password_auth_args_ends_with_echo_ok_command() {
     let s = server();
-    let args = build_password_auth_cmd_args(&s);
+    let args = build_connection_test_args(&s);
     assert!(!args.is_empty(), "cmd_args is empty: {args:?}");
     let last = args.last().unwrap();
     assert_eq!(
@@ -298,7 +266,7 @@ fn saved_route_hop_command_rejects_option_and_whitespace_injection() {
 #[test]
 fn password_auth_args_destination_before_echo_ok_and_after_options() {
     let s = server();
-    let args = build_password_auth_cmd_args(&s);
+    let args = build_connection_test_args(&s);
     let joined = args.join(" ");
 
     // destination "alice@1.2.3.4" 必须出现在 "echo ok" 之前
@@ -325,51 +293,30 @@ fn password_auth_args_destination_before_echo_ok_and_after_options() {
     );
 }
 
-/// 回归保护:key auth 路径的 `build_ssh_args` 也需 destination 在 -o 选项之后。
-/// 用 `build_ssh_args` + 手动追加选项的方式验证顺序,模拟 `test_key_auth` 的构建。
-/// author: logic
-/// date: 2026-06-01
 #[test]
-fn key_auth_args_destination_comes_after_options() {
-    let mut s = server();
-    s.auth_type = AuthType::Key;
-    s.key_path = Some("/home/user/.ssh/id_rsa".into());
-
-    // 模拟 test_key_auth 的构建逻辑
-    let mut args = build_ssh_args(&s);
-    let target = args.pop().unwrap();
-    args.extend([
-        "-o".into(),
-        "BatchMode=yes".into(),
-        "-o".into(),
-        "ConnectTimeout=5".into(),
-        "-o".into(),
-        "StrictHostKeyChecking=no".into(),
-        "-o".into(),
-        "LogLevel=ERROR".into(),
-    ]);
-    args.push(target);
-    args.push("echo ok".into());
-
-    let joined = args.join(" ");
-    let dest_pos = joined
-        .find("alice@1.2.3.4")
-        .expect("destination must appear in args");
-    let echo_pos = joined
-        .find("echo ok")
-        .expect("`echo ok` must appear in args");
-    let last_o_pos = joined
-        .rfind("-o ")
-        .expect("expected at least one -o option");
-
-    assert!(
-        last_o_pos < dest_pos,
-        "all -o options must come before destination; got joined: {joined}"
-    );
-    assert!(
-        dest_pos < echo_pos,
-        "destination must come before `echo ok`; got joined: {joined}"
-    );
+fn connection_test_requires_known_host_for_every_auth_type() {
+    for auth_type in [AuthType::Key, AuthType::Password, AuthType::OneKey] {
+        let mut s = server();
+        s.auth_type = auth_type;
+        s.port = 2222;
+        let args = build_connection_test_args(&s);
+        let (options, destination) = args.split_at(args.len() - 3);
+        assert_eq!(destination, ["--", "alice@1.2.3.4", "echo ok"]);
+        assert!(options.windows(2).any(|pair| pair == ["-p", "2222"]));
+        for policy in [
+            "StrictHostKeyChecking=yes",
+            "UpdateHostKeys=no",
+            "ControlPath=none",
+        ] {
+            let name = policy.split_once('=').unwrap().0;
+            let values: Vec<_> = options
+                .windows(2)
+                .filter(|pair| pair[0] == "-o" && pair[1].starts_with(name))
+                .map(|pair| pair[1].as_str())
+                .collect();
+            assert_eq!(values, [policy]);
+        }
+    }
 }
 
 // -------- Windows SSH_ASKPASS 回归保护 --------
@@ -440,4 +387,52 @@ fn windows_askpass_script_is_spawnable() {
         stdout.trim() == "dummy-pw-for-spawn-test",
         "askpass output mismatch: got {stdout:?}"
     );
+}
+
+/// 夹具仅在本机 loopback 接受合成密码，并向测试进程交付一次性主机密钥和端口。
+#[cfg(unix)]
+#[test]
+#[ignore = "需要一次性 SSH 密码认证夹具"]
+fn trusted_loopback_password_test_uses_openssh_askpass() {
+    use std::path::PathBuf;
+
+    let round = PathBuf::from(std::env::var_os("TMPDIR").expect("缺少本轮临时目录"));
+    let fixture = PathBuf::from(
+        std::env::var_os("INFINISHELL_SSH_PASSWORD_FIXTURE").expect("缺少 SSH 密码夹具"),
+    );
+    assert_eq!(
+        fixture.canonicalize().unwrap().parent(),
+        Some(round.canonicalize().unwrap().as_path())
+    );
+    let path = std::env::var_os("PATH").unwrap();
+    assert_eq!(
+        std::env::split_paths(&path)
+            .next()
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
+        fixture.join("bin").canonicalize().unwrap()
+    );
+    assert!(fixture.join("bin/ssh").is_file() && fixture.join("known_hosts").is_file());
+    let mut destination = server();
+    destination.host = "127.0.0.1".into();
+    destination.username = "fixture".into();
+    destination.port = std::fs::read_to_string(fixture.join("port"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_ne!(destination.port, 22);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for auth_type in [AuthType::Password, AuthType::OneKey] {
+        destination.auth_type = auth_type;
+        let password = Zeroizing::new(std::fs::read_to_string(fixture.join("password")).unwrap());
+        let result = runtime.block_on(test_connection(&destination, Some(password)));
+        assert_eq!(
+            result.status,
+            ConnectionStatus::Online,
+            "{:?}",
+            result.error_message
+        );
+    }
 }

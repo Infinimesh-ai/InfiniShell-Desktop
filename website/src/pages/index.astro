@@ -18,8 +18,8 @@ const t = {
   },
   logos: {
     title: {
-      en: 'Native protocols — bring any provider',
-      zh: '原生协议 — 自带任意服务商',
+      en: 'Supported API protocols',
+      zh: '支持的 API 协议',
     },
   },
   feat1: {
@@ -33,12 +33,12 @@ const t = {
   },
   feat2: {
     eyebrow: { en: 'PROVIDERS',   zh: '服务商' },
-    h:       { en: 'Six native protocols. Hundreds of presets. Your keys.', zh: '6 种原生协议,数百个预设,你的密钥。' },
+    h:       { en: 'Connect your AI provider', zh: '连接你的 AI 提供商' },
     p:       {
-      en: 'Pick from a directory of 250+ providers — OpenAI-compatible, Anthropic, Gemini, Ollama, DeepSeek, OpenAI-Response — or wire your own endpoint in one paste. Keys live in the OS keychain.',
-      zh: '从内置 250+ 服务商目录中挑选 — OpenAI 兼容、Anthropic、Gemini、Ollama、DeepSeek、OpenAI-Response — 也可一键粘贴你自己的端点。密钥仅保存在系统密钥库。',
+      en: 'Enter your provider’s API endpoint, choose its protocol, and add the models you use. You can refresh model metadata from models.dev. Your API key is stored in the OS keychain and sent to your endpoint when you make a request.',
+      zh: '填写提供商的 API 端点，选择协议并添加要使用的模型。可以从 models.dev 刷新模型元数据。API 密钥保存在系统密钥库中，发起请求时会发送给你配置的端点。',
     },
-    more: { en: 'See provider list →', zh: '查看服务商列表 →' },
+    more: { en: 'Configure a provider →', zh: '查看提供商配置步骤 →' },
   },
   feat3: {
     eyebrow: { en: 'LOCALIZED',   zh: '本地化' },
@@ -73,11 +73,9 @@ const t = {
   },
 };
 
-// 提供商示例(对应仿真 2 的 chip-grid)
-const providerChips = ['302.AI (97)', 'Abacus (65)', 'abliteration.ai (1)', 'AIHubMix (50)', 'Alibaba (48)', 'Alibaba (China) (80)', 'Alibaba Coding (9)', 'Together (16)'];
 
 // Logos(信赖墙)— 我们没有真实合作伙伴,改成"原生支持的协议名"
-const protocols = ['OpenAI', 'Anthropic', 'Gemini', 'Ollama', 'DeepSeek', 'OpenAI-Response'];
+const protocols = ['OpenAI Chat Completions', 'OpenAI Responses', 'Anthropic Messages', 'Gemini', 'Ollama', 'DeepSeek'];
 
 // Hero 装饰性均衡器条 — 纯视觉,数值确定性生成(避免 hydration 不一致)
 const eqColors = ['var(--grad-1)', 'var(--grad-2)', 'var(--grad-3)', 'var(--grad-4)'];
@@ -269,7 +267,7 @@ const eqRight = makeEqBars(16, 2);
           <h3 data-lang="zh">{t.feat2.h.zh}</h3>
           <p data-lang="en">{t.feat2.p.en}</p>
           <p data-lang="zh">{t.feat2.p.zh}</p>
-          <a class="more" href={repo} target="_blank" rel="noopener">
+          <a class="more" href="/docs/quickstart#4-configure-a-provider">
             <span data-lang="en">{t.feat2.more.en}</span><span data-lang="zh">{t.feat2.more.zh}</span>
           </a>
         </div>
@@ -316,22 +314,9 @@ const eqRight = makeEqBars(16, 2);
                   <button class="sc-add" type="button">+ <span data-lang="en">Add</span><span data-lang="zh">添加提供商</span></button>
                 </div>
                 <p class="sc-desc">
-                  <span data-lang="en">Configure any OpenAI-compatible / Anthropic / Gemini / Ollama / DeepSeek endpoint. Keys are stored in the OS keychain.</span>
-                  <span data-lang="zh">配置任意 OpenAI 兼容 / Anthropic / Gemini / Ollama / DeepSeek 端点。密钥保存在系统密钥库。</span>
+                  <span data-lang="en">Choose the protocol your endpoint supports and enter your key if required.</span>
+                  <span data-lang="zh">选择端点支持的协议，并按需填写密钥。</span>
                 </p>
-
-                <div class="sc-quickadd">
-                  <div class="qa-head">
-                    <span data-lang="en">Quick add</span><span data-lang="zh">快速添加</span>
-                    <span class="qa-search" data-lang="en">Search providers…</span><span class="qa-search" data-lang="zh">搜索提供商…</span>
-                  </div>
-                  <div class="chip-grid">
-                    {providerChips.map((p) => (
-                      <span class="pchip"><span class="plus">+</span>{p}</span>
-                    ))}
-                    <span class="pchip more">+ 247 more ▾</span>
-                  </div>
-                </div>
 
                 <div class="set-form">
                   <div class="sf-row">
@@ -344,7 +329,7 @@ const eqRight = makeEqBars(16, 2);
                     <div class="sf-label">API <span data-lang="en">protocol</span><span data-lang="zh">协议</span></div>
                     <div class="sf-protocols">
                       <span class="ptab">OpenAI</span>
-                      <span class="ptab">OpenAI-Response</span>
+                      <span class="ptab">OpenAI Responses</span>
                       <span class="ptab">Gemini</span>
                       <span class="ptab active">Anthropic</span>
                       <span class="ptab">Ollama</span>

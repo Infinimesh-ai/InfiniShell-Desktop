@@ -155,6 +155,8 @@ pub fn render_context_menu(state: &ContextMenuState, appearance: &Appearance) ->
             | SftpBrowserAction::ExecuteUpload(_)
             | SftpBrowserAction::DownloadSaveAs { .. }
             | SftpBrowserAction::ConfirmMove
+            | SftpBrowserAction::CopyConnectionError
+            | SftpBrowserAction::CopyTransferError(_)
             | SftpBrowserAction::CancelTransfer(_)
             | SftpBrowserAction::ToggleTransferPanel
             | SftpBrowserAction::ConfirmCloseTransferPanel => "sftp_ctx:unknown",

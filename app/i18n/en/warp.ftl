@@ -145,7 +145,7 @@ agent-management-loading-cloud-runs = Loading agent runs
 # =============================================================================
 
 workspace-menu-update-warp-manually = Update InfiniShell manually
-workspace-menu-whats-new = What's new
+workspace-menu-whats-new = Release notes
 workspace-menu-settings = Settings
 workspace-menu-keyboard-shortcuts = Keyboard shortcuts
 workspace-application-menu-tooltip = Application menu
@@ -1970,7 +1970,7 @@ keybinding-desc-workspace-toggle-notifications-off = Turn notifications off
 # Updates / changelog
 keybinding-desc-workspace-update-and-relaunch = Install update and relaunch
 keybinding-desc-workspace-check-for-updates = Check for updates
-keybinding-desc-workspace-view-changelog = View latest changelog
+keybinding-desc-workspace-view-changelog = View release notes
 
 # Resource center / Drive export / CLI
 keybinding-desc-workspace-toggle-resource-center = Toggle resource center
@@ -2681,7 +2681,7 @@ slash-cmd-init-desc = Generate or update an AGENTS.md file
 slash-cmd-open-project-rules-desc = Open the project rules file (AGENTS.md)
 slash-cmd-open-mcp-servers-desc = Open MCP servers
 slash-cmd-open-settings-file-desc = Open settings file (TOML)
-slash-cmd-changelog-desc = Open the latest changelog
+slash-cmd-changelog-desc = Open release notes
 slash-cmd-feedback-desc = Send feedback
 slash-cmd-open-repo-desc = Switch to another indexed repository
 slash-cmd-open-rules-desc = View all of your global and project rules
@@ -5473,8 +5473,10 @@ sftp-backend-read = Read failed: { $error }
 sftp-backend-write = Write failed: { $error }
 sftp-backend-flush = Flush failed: { $error }
 sftp-ops-resolve-auth = Failed to resolve authentication: { $error }
-sftp-ops-rename-remote-temporary = Failed to rename the remote temporary file: { $error }. Temporary file: { $path }
-sftp-ops-rename-downloaded-temporary = Rename failed: { $error }. The downloaded temporary file was preserved at: { $path }
+sftp-ops-target-name = Choose a file name for the transfer destination: { $path }
+sftp-ops-stage-reserve = Could not reserve { $path } for this transfer. If it already exists, check for an active or interrupted transfer. { $error }
+sftp-ops-stage-retained = Check the transfer directory { $path } before retrying. If present, partial contains the transferred data and original contains the previous destination. { $error }
+sftp-ops-stage-restore = Could not install the new file ({ $install }) or restore the original ({ $restore }). Check the original at { $path }.
 sftp-ops-read-password = Failed to read the password: { $error }
 sftp-ops-password-not-stored = No password is stored for server { $host }
 sftp-ops-key-path-missing = Key authentication is selected, but no key path is configured
@@ -6223,3 +6225,7 @@ terminal-rewind-in-progress = Rewinding is still in progress. Your draft and que
 ai-long-response-scroll = Long response (scroll)
 ai-long-response-expand = Long response (expand)
 ai-error-repeated-response = The response kept repeating, so generation was stopped. Received text has been preserved. Send a new message to try again.
+
+sftp-host-key-unknown = SFTP stopped before authentication. Verify the host fingerprint { $host } with your administrator, then register the verified key in your OpenSSH known_hosts file and reconnect.
+sftp-host-key-rejected = SFTP stopped before authentication because the host key changed or was revoked. Contact your administrator to verify { $host }.
+sftp-host-trust-unavailable = SFTP could not verify the host. Check that OpenSSH is installed and that the known_hosts files are readable. Use your OpenSSH SFTP client for unsupported settings such as a jump host or a separate revocation file.
