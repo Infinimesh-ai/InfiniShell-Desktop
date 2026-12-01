@@ -6,8 +6,7 @@
 
 set -eo pipefail
 
-# Keep in sync with the cargo-bins/cargo-binstall action pin in .github/workflows/ci.yml
-# so local bootstraps and CI resolve binaries with the same binstall version.
+# 本地和 CI 共用同一组版本与归档摘要。
 BINSTALL_VERSION="1.18.1"
 
 # Every archive this script may run, keyed by asset name, with the SHA-256 that
@@ -96,9 +95,12 @@ if [ "$INSTALLED_VERSION" != "$BINSTALL_VERSION" ]; then
     # shellcheck disable=SC2064 # Expand WORKDIR now so the trap still resolves it later.
     trap "rm -rf \"$WORKDIR\"" EXIT
 
-    curl -L --proto '=https' --tlsv1.2 -sSf \
-        "https://github.com/cargo-bins/cargo-binstall/releases/download/v${BINSTALL_VERSION}/${ARCHIVE}" \
-        --output "$WORKDIR/$ARCHIVE"
+    URL="https://github.com/cargo-bins/cargo-binstall/releases/download/v${BINSTALL_VERSION}/${ARCHIVE}"
+    if ! curl -L --proto '=https' --tlsv1.2 -sSf "$URL" --output "$WORKDIR/$ARCHIVE"; then
+        # 签名重定向可能已被缓存至过期。重新请求固定版本，仍须通过下方摘要校验。
+        curl -L --proto '=https' --tlsv1.2 -sSf --retry 2 \
+            "$URL?retry=$(date +%s)" --output "$WORKDIR/$ARCHIVE"
+    fi
 
     ACTUAL_SHA256="$(sha256_of "$WORKDIR/$ARCHIVE")"
     if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
