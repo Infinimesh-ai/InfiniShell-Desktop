@@ -21,6 +21,7 @@ use crate::cloud_object::model::persistence::ObjectStoreModel;
 // Zap Wave 3-1:`ServerApiProvider` 不再被本文件使用 ——
 // `auth_client = ServerApiProvider::as_ref(ctx).get_auth_client()` 的所有调用点
 // 随 AuthClient trait 一同物理删。
+use crate::terminal::model::secrets::regexes;
 use crate::terminal::safe_mode_settings::SafeModeSettings;
 // Zap(本地化,Phase 5):`PreferencesSyncer` 已物理删除。
 use crate::workspaces::workspace::EnterpriseSecretRegex;
@@ -86,6 +87,48 @@ impl PartialEq for CustomSecretRegex {
 }
 
 impl settings_value::SettingsValue for CustomSecretRegex {}
+
+/// 只替换名称和模式均未修改的旧内置规则，不恢复用户已删除的规则。
+fn migrate_builtin_secret_regexes(secrets: &[CustomSecretRegex]) -> Option<Vec<CustomSecretRegex>> {
+    let replacements = [
+        (
+            "OpenAI API Key",
+            r"\bsk-[a-zA-Z0-9]{48}\b",
+            regexes::OPENAI_API_KEY,
+        ),
+        (
+            "Anthropic API Key",
+            r"\bsk-ant-api\d{0,2}-[a-zA-Z0-9\-]{80,120}\b",
+            regexes::ANTHROPIC_API_KEY,
+        ),
+        (
+            "Generic SK API Key",
+            r"\bsk-[a-zA-Z0-9\-]{10,100}\b",
+            regexes::GENERIC_SK_API_KEY,
+        ),
+    ];
+    let mut migrated = secrets.to_vec();
+    let mut changed = false;
+    for (name, old_pattern, new_pattern) in replacements {
+        let mut already_present = migrated
+            .iter()
+            .any(|secret| secret.pattern.as_str() == new_pattern);
+        migrated.retain_mut(|secret| {
+            if secret.name.as_deref() != Some(name) || secret.pattern.as_str() != old_pattern {
+                return true;
+            }
+            changed = true;
+            // 若用户已添加新模式，保留其原名称和位置，不再产生重复项。
+            if already_present {
+                return false;
+            }
+            secret.pattern = Regex::new(new_pattern).expect("built-in secret regex should compile");
+            already_present = true;
+            true
+        });
+    }
+    changed.then_some(migrated)
+}
 
 // openWarp 闭源遥测剥离:三个隐私开关默认值 true → false。原 Zap 默认开是商业产品的
 // "选择退出"模式;Zap 已物理切断遥测、崩溃上报、云端对话存储三条外发链路,
@@ -219,9 +262,22 @@ impl PrivacySettings {
             PrivacySettings,
             user_secret_regex_list,
             CustomSecretRegexList,
-            handle,
+            handle.clone(),
             ctx
         );
+
+        // 本地启动时迁移，先注册变更事件，再持久化更新；不能依赖云设置回调。
+        handle.update(ctx, |settings, ctx| {
+            if let Some(migrated) =
+                migrate_builtin_secret_regexes(settings.user_secret_regex_list.value())
+                && settings
+                    .user_secret_regex_list
+                    .set_value(migrated, ctx)
+                    .is_err()
+            {
+                report_error!("Failed to persist built-in secret regex migration");
+            }
+        });
     }
 
     /// Returns a new PrivacySettings object initialized from locally cached values. Server-side

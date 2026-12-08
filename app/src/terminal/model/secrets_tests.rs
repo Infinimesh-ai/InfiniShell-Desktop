@@ -1,6 +1,11 @@
 use regex::Regex;
 
 use super::*;
+use crate::ai::blocklist::block::secret_redaction::find_secrets_in_text_with_levels_using_regex;
+use crate::terminal::SizeInfo;
+use crate::terminal::event_listener::ChannelEventListener;
+use crate::terminal::model::ansi::Handler as _;
+use crate::terminal::model::blockgrid::BlockGrid;
 
 #[test]
 fn test_firebase_domain() {
@@ -81,6 +86,112 @@ fn test_anthropic_api_key() {
 fn test_generic_sk_api_key() {
     let generic_sk_key = "sk-prod-super-secret-key-XYZ123abc-987654";
     assert_regex_match_found(regexes::GENERIC_SK_API_KEY, generic_sk_key);
+}
+
+// 运行时生成固定的合成内容，避免把真实密钥或仿真凭据字面量写入源码。
+fn fake_key_body(len: usize) -> String {
+    "aB3_dE5-fG7h".chars().cycle().take(len).collect()
+}
+
+fn assert_entire_key_redacted(pattern: &str, key: &str) {
+    let regex = Regex::new(pattern).unwrap();
+    let text = format!("export KEY={key} # comment");
+    assert_eq!(regex.find(&text).map(|found| found.as_str()), Some(key));
+    assert_eq!(
+        regex.replace_all(&text, "[REDACTED]"),
+        "export KEY=[REDACTED] # comment"
+    );
+}
+
+#[test]
+fn modern_openai_project_key_is_fully_redacted() {
+    let key = format!("sk-proj-{}-", fake_key_body(156));
+    assert_entire_key_redacted(regexes::OPENAI_API_KEY, &key);
+    assert_entire_key_redacted(regexes::GENERIC_SK_API_KEY, &key);
+}
+
+#[test]
+fn modern_openai_service_account_key_is_fully_redacted() {
+    let key = format!("sk-svcacct-{}_", fake_key_body(156));
+    assert_entire_key_redacted(regexes::OPENAI_API_KEY, &key);
+}
+
+#[test]
+fn modern_openai_admin_key_is_fully_redacted() {
+    let key = format!("sk-admin-{}-", fake_key_body(156));
+    assert_entire_key_redacted(regexes::OPENAI_API_KEY, &key);
+}
+
+#[test]
+fn long_anthropic_api_key_is_fully_redacted() {
+    let key = format!("sk-ant-api03-{}_", fake_key_body(160));
+    assert_entire_key_redacted(regexes::ANTHROPIC_API_KEY, &key);
+    assert_entire_key_redacted(regexes::GENERIC_SK_API_KEY, &key);
+}
+
+#[test]
+fn long_anthropic_admin_key_is_fully_redacted() {
+    let key = format!("sk-ant-admin01-{}-", fake_key_body(160));
+    assert_entire_key_redacted(regexes::ANTHROPIC_API_KEY, &key);
+}
+
+#[test]
+fn long_generic_sk_key_is_fully_redacted() {
+    let key = format!("sk-provider-{}-", fake_key_body(256));
+    assert_entire_key_redacted(regexes::GENERIC_SK_API_KEY, &key);
+}
+
+#[test]
+fn generic_sk_pattern_preserves_short_tokens_and_word_suffixes() {
+    assert_regex_match_not_found(regexes::GENERIC_SK_API_KEY, "pip install sk-learn");
+    assert_regex_match_not_found(regexes::GENERIC_SK_API_KEY, "task-foo_bar_baz_qux");
+    assert_regex_match_not_found(regexes::GENERIC_SK_API_KEY, "sk-abc");
+}
+
+#[test]
+fn modern_key_has_complete_ranges_in_rich_text_and_wrapped_terminal_grid() {
+    let patterns = regexes::DEFAULT_REGEXES_WITH_NAMES
+        .iter()
+        .map(|rule| rule.pattern)
+        .collect_vec();
+    let secrets_regex = SecretsRegex {
+        regex: regex_automata::meta::Regex::new_many(&patterns).unwrap(),
+        dfas: RegexDFAs::new_many(&patterns, false, true).unwrap(),
+        level_metadata: RegexLevelMetadata {
+            enterprise_count: 0,
+            user_count: patterns.len(),
+        },
+    };
+    let key = format!("sk-proj-{}-", fake_key_body(156));
+    let text = format!("export KEY={key} # comment");
+
+    let ranges = find_secrets_in_text_with_levels_using_regex(&text, &secrets_regex);
+    assert_eq!(
+        ranges,
+        vec![(
+            SecretRange {
+                char_range: 11..176,
+                byte_range: 11..176,
+            },
+            SecretLevel::User,
+        )]
+    );
+
+    let mut grid = BlockGrid::new(
+        SizeInfo::new_without_font_metrics(4, 80),
+        1,
+        ChannelEventListener::new_for_test(),
+        ObfuscateSecrets::No,
+        Default::default(),
+    );
+    text.chars().for_each(|character| grid.input(character));
+    let handler = grid.grid_handler_mut();
+    assert_eq!(
+        secrets_regex
+            .dfas
+            .regex_search_rightwards(Point::new(0, 0), Point::new(3, 79), handler,),
+        Some(Point::new(0, 11)..=Point::new(2, 15))
+    );
 }
 
 #[test]

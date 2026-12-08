@@ -505,21 +505,15 @@ pub mod regexes {
     /// Identifies a Google API Key. Source: <https://github.com/odomojuli/RegExAPI>.
     pub const GOOGLE_API_KEY: &str = r"\bAIza[0-9A-Za-z-_]{35}\b";
 
-    /// Identifies an OpenAI API Key.
-    /// Source: <https://platform.openai.com/account/api-keys>
-    pub const OPENAI_API_KEY: &str = r"\bsk-[a-zA-Z0-9]{48}\b";
+    /// 识别 OpenAI 项目、服务账号、管理员密钥及旧版 48 字符密钥。
+    pub const OPENAI_API_KEY: &str =
+        r"\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}|[a-zA-Z0-9]{48}\b)";
 
-    /// Identifies an Anthropic API Key. Supports current and possible future formats,
-    /// such as sk-ant-api03-... with variable-length body including alphanumerics and hyphens.
-    /// Based on current observed format lengths (~96 chars), but allows 80–120 as buffer.
-    pub const ANTHROPIC_API_KEY: &str = r"\bsk-ant-api\d{0,2}-[a-zA-Z0-9\-]{80,120}\b";
+    /// 识别包含 base64url 字符的 Anthropic API 或管理员密钥，不截断较长密钥。
+    pub const ANTHROPIC_API_KEY: &str = r"\bsk-ant-(?:api|admin)\d{0,2}-[A-Za-z0-9_\-]{80,}";
 
-    /// Identifies a general `sk-` style API key (e.g., OpenAI, Anthropic).
-    /// Accepts a wide range of formats with alphanumeric and hyphen characters,
-    /// with a length buffer between 10–100 characters.
-    ///
-    /// Used in case providers update their API key format.
-    pub const GENERIC_SK_API_KEY: &str = r"\bsk-[a-zA-Z0-9\-]{10,100}\b";
+    /// 识别通用 `sk-` 密钥，覆盖提供商格式变化及以连字符结尾的完整密钥。
+    pub const GENERIC_SK_API_KEY: &str = r"\bsk-[A-Za-z0-9_\-]{10,}";
 
     /// Identifies a Fireworks API Key. Format: fw_ followed by 24 alphanumeric characters.
     pub const FIREWORKS_API_KEY: &str = r"\bfw_[a-zA-Z0-9]{24}\b";
@@ -555,7 +549,7 @@ pub mod regexes {
     pub const WARP_API_KEY: &str = r"\bwk-[0-9]+\.[A-Fa-f0-9.\-]+\b";
 
     /// Returns a slice of regex strings that can be used to identify secrets.
-    // NOTE: All regexes added here must also be added server-side in logic/ai/util.go.
+    // 已保存的规则不会自动跟随常量变化；PrivacySettings 仅迁移未修改的旧内置规则。
     pub const DEFAULT_REGEXES_WITH_NAMES: &[DefaultRegex] = &[
         DefaultRegex {
             pattern: IPV4_ADDRESS,
