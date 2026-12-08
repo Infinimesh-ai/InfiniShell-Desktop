@@ -20,11 +20,17 @@ use super::spawn_server;
 
 fn rpc_response(request: &Value) -> Option<Value> {
     let result = match request["method"].as_str() {
-        Some("initialize") => json!({
-            "protocolVersion": request["params"]["protocolVersion"],
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "user-agent-fixture", "version": "1.0" },
-        }),
+        Some("initialize") => {
+            assert_eq!(
+                request["params"]["protocolVersion"], "2025-11-25",
+                "依赖升级后预检和正式连接应继续使用既有 initialize 协议"
+            );
+            json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "user-agent-fixture", "version": "1.0" },
+            })
+        }
         Some("tools/list") => json!({ "tools": [{
             "name": "user-agent-check", "inputSchema": { "type": "object" },
         }] }),

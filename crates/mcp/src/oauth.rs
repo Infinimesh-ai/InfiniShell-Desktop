@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use futures::future::BoxFuture;
 use oauth2::{RefreshToken, TokenResponse as _};
 use rmcp::transport::auth::{
-    AuthClient, AuthorizationManager, CredentialStore, InMemoryCredentialStore, OAuthClientConfig,
-    OAuthState, StoredCredentials,
+    AuthClient, AuthorizationManager, AuthorizationMetadata, AuthorizationRequest, CredentialStore,
+    InMemoryCredentialStore, OAuthClientConfig, OAuthState, StoredCredentials,
+    WWWAuthenticateParams,
 };
 use rmcp::transport::{AuthError, AuthorizationSession};
 use serde::de::DeserializeOwned;
@@ -282,6 +283,50 @@ pub enum CallbackResult {
     Error { error: Option<String> },
 }
 
+/// 使用 SDK 的受限网络客户端严格校验明确指向的资源元数据。
+///
+/// 未提供指针时，保留对 RFC 9728 标准路径的资源绑定校验；SDK 仍负责
+/// 标准路径不存在时的后备发现、DNS 检查、重定向和响应体限制。
+async fn resolve_oauth_metadata(
+    auth_manager: &AuthorizationManager,
+    resource_url: &str,
+    www_authenticate: &[String],
+) -> Result<AuthorizationMetadata, AuthError> {
+    let resource_url = Url::parse(resource_url)?;
+    let challenge = if let Some(challenge) = www_authenticate.iter().find(|challenge| {
+        WWWAuthenticateParams::parse(challenge, &resource_url)
+            .resource_metadata_url
+            .is_some()
+    }) {
+        challenge.clone()
+    } else {
+        let path = resource_url.path().trim_matches('/');
+        let metadata_path = if path.is_empty() {
+            "/.well-known/oauth-protected-resource".to_string()
+        } else {
+            format!("/.well-known/oauth-protected-resource/{path}")
+        };
+        let mut metadata_url = resource_url.clone();
+        metadata_url.set_path(&metadata_path);
+        metadata_url.set_query(None);
+        metadata_url.set_fragment(None);
+        let mut challenge = format!(r#"Bearer resource_metadata="{metadata_url}""#);
+        if let Some(scope) = www_authenticate
+            .iter()
+            .find_map(|challenge| WWWAuthenticateParams::parse(challenge, &resource_url).scope)
+        {
+            let scope = scope.replace('\\', "\\\\").replace('"', "\\\"");
+            challenge.push_str(&format!(r#", scope="{scope}""#));
+        }
+        challenge
+    };
+
+    Ok(auth_manager
+        .resolve_metadata_from_challenge(Some(&challenge))
+        .await?
+        .metadata)
+}
+
 /// Makes an authenticated client for the given authorization server.
 ///
 /// This takes in the URL of the resource to authenticate for, and uses that
@@ -292,6 +337,7 @@ pub enum CallbackResult {
 pub async fn make_authenticated_client(
     resource_url: &str,
     http_client: reqwest::Client,
+    www_authenticate: &[String],
     auth_context: AuthContext,
 ) -> Result<(AuthClient<reqwest::Client>, bool), McpAuthenticationError> {
     let AuthContext {
@@ -319,6 +365,9 @@ pub async fn make_authenticated_client(
     let client_secret = persisted_credentials
         .as_ref()
         .and_then(|c| c.client_secret.clone());
+    let has_cached_token = persisted_credentials
+        .as_ref()
+        .is_some_and(|c| c.credentials.token_response.is_some());
     let mut auth_manager = AuthorizationManager::new(resource_url).await?;
     install_persisting_credential_store(
         &mut auth_manager,
@@ -327,6 +376,17 @@ pub async fn make_authenticated_client(
         uuid,
     )
     .await;
+
+    // 缓存恢复也必须复用严格解析的元数据，避免 SDK 自行进入宽松发现。
+    // 无缓存时延后解析，保持无界面认证限制不发起额外网络请求。
+    let metadata = if has_cached_token {
+        let metadata =
+            resolve_oauth_metadata(&auth_manager, resource_url, www_authenticate).await?;
+        auth_manager.set_metadata(metadata.clone());
+        Some(metadata)
+    } else {
+        None
+    };
 
     // If we loaded persisted credentials from the store, and we have a valid access token
     // (or successfully refreshed a valid refresh token), we're already authorized and good
@@ -354,7 +414,10 @@ pub async fn make_authenticated_client(
         return Err(McpAuthenticationError::InteractiveOAuthRequired);
     }
 
-    let metadata = auth_manager.discover_metadata().await?;
+    let metadata = match metadata {
+        Some(metadata) => metadata,
+        None => resolve_oauth_metadata(&auth_manager, resource_url, www_authenticate).await?,
+    };
 
     // Configure the auth manager's OAuth client using dynamic or static client registration.
     let mut oauth_state = if let Some(provider) = metadata
@@ -403,12 +466,15 @@ pub async fn make_authenticated_client(
             &redirect_uri,
         ))
     } else {
-        // Try dynamic client registration.
-        let mut oauth_state = OAuthState::Unauthorized(auth_manager);
-        oauth_state
-            .start_authorization(&[], &redirect_uri, Some("Warp"))
-            .await?;
-        oauth_state
+        // 动态注册复用已校验的元数据，不通过 start_authorization 再次发现。
+        auth_manager.set_metadata(metadata);
+        let session = AuthorizationSession::new(
+            auth_manager,
+            AuthorizationRequest::new(&redirect_uri).with_client_name("Warp"),
+        )
+        .await
+        .map_err(|(_, error)| error)?;
+        OAuthState::Session(session)
     };
 
     let auth_url = oauth_state.get_authorization_url().await?;

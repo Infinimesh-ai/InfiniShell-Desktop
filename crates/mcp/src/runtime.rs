@@ -13,6 +13,7 @@ use cloud_object_models::{StaticEnvVar, TransportType};
 use futures::FutureExt as _;
 use handlebars::get_arguments;
 use rmcp::ServiceExt as _;
+use rmcp::model::{ClientConfig, Implementation, ProtocolVersion};
 use rmcp::transport::ConfigureCommandExt as _;
 use simple_logger::SimpleLogger;
 use tokio::io::AsyncBufReadExt as _;
@@ -458,10 +459,14 @@ async fn determine_transport(
             // Go through the OAuth flow to get an authenticated client.
             // This will first attempt to use cached credentials before starting interactive OAuth.
             let http_client = build_client_with_headers(headers)?;
-            let (client, did_require_login) =
-                crate::oauth::make_authenticated_client(url, http_client, auth_context)
-                    .await
-                    .map_err(rmcp::RmcpError::transport_creation::<ReqwestHttpTransport>)?;
+            let (client, did_require_login) = crate::oauth::make_authenticated_client(
+                url,
+                http_client,
+                &preflight.www_authenticate,
+                auth_context,
+            )
+            .await
+            .map_err(rmcp::RmcpError::transport_creation::<ReqwestHttpTransport>)?;
 
             // Define a helper function to invoke when we've successfully authenticated.
             let emit_authenticated_notification = async move || {
@@ -548,19 +553,20 @@ async fn send_initialize_request(
     })
 }
 
-/// Creates a [`ClientInfo`] for the MCP client.
+/// 创建用于标识 MCP 客户端及其能力的配置。
 ///
-/// This tells the MCP server who we are and what capabilities we have.
-fn make_client_info() -> rmcp::model::ClientInfo {
-    rmcp::model::ClientInfo::new(
+/// 保留既有 initialize 协议，不随依赖升级切换到无握手的发现流程。
+fn make_client_info() -> ClientConfig {
+    ClientConfig::new(
         Default::default(),
-        rmcp::model::Implementation::new(
+        Implementation::new(
             warp_core::channel::ChannelState::app_id().to_string(),
             warp_core::channel::ChannelState::app_version()
                 .map(|v| v.to_string())
                 .unwrap_or_default(),
         ),
     )
+    .with_protocol_version(ProtocolVersion::V_2025_11_25)
 }
 
 /// Whether to query `resources/list` for a server with the given capabilities.

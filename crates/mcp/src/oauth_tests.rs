@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::extract::{Json, State};
 use axum::routing::{get, post};
-use rmcp::transport::auth::OAuthTokenResponse;
+use rmcp::transport::auth::{OAuthTokenResponse, ProtectedResourceMetadataInvalidReason};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
@@ -34,7 +34,7 @@ async fn headless_oauth_without_credentials_returns_typed_interactive_requiremen
         authenticated: None,
     };
 
-    let error = make_authenticated_client(&resource_url, reqwest::Client::new(), context)
+    let error = make_authenticated_client(&resource_url, reqwest::Client::new(), &[], context)
         .await
         .err()
         .expect("缺少凭据时应返回无界面认证限制");
@@ -238,16 +238,34 @@ async fn oauth_rejects_mismatched_resource_before_requesting_credentials() {
         authenticated: None,
     };
 
-    let result =
-        make_authenticated_client(&format!("{origin}/mcp"), reqwest::Client::new(), context).await;
+    let result = make_authenticated_client(
+        &format!("{origin}/mcp"),
+        reqwest::Client::new(),
+        &[],
+        context,
+    )
+    .await;
     server.abort();
 
     let error = result.err().expect("资源标识不符应拒绝认证");
-    assert!(matches!(
-        error,
-        McpAuthenticationError::OAuth(AuthError::MetadataError(message))
-            if message.contains("resource mismatch")
-    ));
+    let McpAuthenticationError::OAuth(AuthError::ProtectedResourceMetadataInvalid { url, reason }) =
+        error
+    else {
+        panic!("应保留资源元数据不匹配错误：{error:?}");
+    };
+    assert_eq!(
+        url.as_str(),
+        format!("{origin}/.well-known/oauth-protected-resource/mcp")
+    );
+    let ProtectedResourceMetadataInvalidReason::ResourceMismatch {
+        reference,
+        permitted,
+    } = reason.as_ref()
+    else {
+        panic!("应明确拒绝资源标识不匹配：{reason:?}");
+    };
+    assert_eq!(reference.as_str(), format!("{origin}/mcp"));
+    assert_eq!(permitted.as_str(), format!("{origin}/other-resource"));
 }
 
 #[tokio::test]
@@ -326,10 +344,14 @@ async fn loopback_oauth_completes_dcr_and_code_exchange() {
         authenticated: None,
     };
 
-    let (client, did_require_login) =
-        make_authenticated_client(&format!("{origin}/mcp"), reqwest::Client::new(), context)
-            .await
-            .expect("DCR loopback OAuth should succeed");
+    let (client, did_require_login) = make_authenticated_client(
+        &format!("{origin}/mcp"),
+        reqwest::Client::new(),
+        &[],
+        context,
+    )
+    .await
+    .expect("DCR loopback OAuth should succeed");
     assert!(did_require_login);
     assert_eq!(
         client
@@ -395,6 +417,30 @@ fn persisted_credentials_deserializes_legacy_format_without_received_at() {
 
     assert_eq!(parsed.credentials.client_id, "client-abc");
     assert_eq!(parsed.credentials.token_received_at, None);
+    assert_eq!(parsed.credentials.issuer, None);
+}
+
+#[tokio::test]
+async fn save_preserves_issuer_in_persisted_credentials() {
+    let (store, rx) = make_test_store(None);
+    let credentials = StoredCredentials::new(
+        "client-id".to_string(),
+        Some(make_test_token_response(Some("refresh-1"))),
+        Vec::new(),
+        Some(1_700_000_500),
+    )
+    .with_issuer(Some("https://auth.example.com".to_string()));
+
+    store.save(credentials).await.expect("凭据应能保存");
+    let persisted = rx.try_recv().expect("应收到持久化凭据");
+    let json = serde_json::to_string(&persisted).expect("凭据应能序列化");
+    let restored: PersistedCredentials =
+        serde_json::from_str(&json).expect("已保存凭据应能重新读取");
+
+    assert_eq!(
+        restored.credentials.issuer.as_deref(),
+        Some("https://auth.example.com")
+    );
 }
 
 /// Regression test for #8863. When rmcp persists refreshed credentials via

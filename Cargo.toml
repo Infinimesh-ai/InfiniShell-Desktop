@@ -303,7 +303,7 @@ unic-langid = { version = "0.9", features = ["macros"] }
 sys-locale = "0.3"
 rustc-hash = "2.1.1"
 russh = "0.62.6"
-rustls = "0.23.39"
+rustls = "0.23.46"
 schemars = { version = "1", features = ["chrono04"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_bytes = "0.11"
@@ -474,7 +474,7 @@ typed-path = "0.10.0"
 streaming-iterator = "0.1.0"
 derivative = "2.2.0"
 parquet = { version = "55.0.0", features = ["arrow"] }
-rmcp = { version = "2.2" }
+rmcp = { version = "=3.9.0" }
 
 [profile.release]
 # 使用 line-tables-only(debug = 1),而不是完整 debuginfo(debug = 2 / `true`)。
