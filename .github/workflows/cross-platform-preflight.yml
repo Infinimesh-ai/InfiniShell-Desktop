@@ -351,6 +351,10 @@ jobs:
       APP_FEATURES: release_bundle,warpui/test-util,rust-embed/debug-embed
       APP_FILTER: >-
         test(ai::mcp::) | test(call_mcp_tool::) |
+        test(terminal::model::secrets::tests::) | test(settings::privacy::tests::) |
+        test(block::secret_redaction::tests::) | test(settings_view::mcp_servers::edit_page::tests::) |
+        test(cmd_enter_from_active_non_empty_agent_view_requires_confirmation) |
+        test(drag_drop_image_in_cli_agent_long_running_command_pastes_via_clipboard) |
         test(ai::aws_credentials::tests::) |
         test(terminal::cli_agent_updates::sources::tests::) |
         test(ai::agent_sdk::driver::terminal::tests::) |
@@ -611,6 +615,8 @@ jobs:
             cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 \
               -p simple_logger --lib --stress-count 100 \
               -E 'test(=manager::tests::simple_logger_with_rotation_rolls_active_file_over_when_threshold_exceeded)'
+            cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 \
+              -p warp_search_core --lib -E 'test(=searcher::test::test_searcher_async)'
           } 2>&1 | tee "$UPSTREAM_ESSENCE_LOG_DIR/crate-tests.log"
 
       - name: 测试 ZIP 解压与日志归档
