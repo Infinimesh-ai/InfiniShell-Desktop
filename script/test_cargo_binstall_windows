@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+installer=${1:-"$(dirname "$0")/install_cargo_binstall"}
+case "$(uname -s)" in
+    MINGW*|MSYS*) ps_exe=$(command -v powershell.exe) ;;
+    *) ps_exe=$(command -v pwsh) ;;
+esac
+echo "解压测试平台 $(uname -s)，使用 $ps_exe"
+test_dir=$(mktemp -d)
+trap 'rm -rf -- "$test_dir"' EXIT
+
+# 强制使用本地夹具，拒绝校验失败后尝试解压或安装。
+# 以下替身由动态加载的安装脚本调用。
+export OS=Windows_NT
+curl() { printf 'invalid archive' > "${!#}"; }
+# shellcheck disable=SC2329
+unzip() { printf '%s\n' "$@" > "$test_dir/unzip.args"; }
+if (
+    # shellcheck disable=SC2329
+    uname() {
+        case "$1" in
+            -s) echo MINGW64_NT ;;
+            -m) echo x86_64 ;;
+        esac
+    }
+    # shellcheck disable=SC2329
+    cargo-binstall() { echo 0; }
+    # shellcheck disable=SC1090
+    source "$installer"
+) > "$test_dir/mismatch.log" 2>&1; then
+    echo "校验失败却返回了成功" >&2
+    exit 1
+fi
+grep -q 'failed verification' "$test_dir/mismatch.log"
+[[ ! -e "$test_dir/unzip.args" ]]
+
+# 模拟已安装固定版本，只加载生产函数，不下载或运行任何二进制。
+cargo-binstall() { echo "$BINSTALL_VERSION"; }
+# shellcheck disable=SC1090
+source "$installer"
+cd "$test_dir"
+archive="工具 [测试] O'Brien.zip"
+extract "$archive"
+[[ $(cat unzip.args) == $'-o\n'"$archive" ]]
+
+printf 'verified payload\n' > payload.txt
+"$ps_exe" -NoProfile -NonInteractive -Command \
+    "Compress-Archive -LiteralPath payload.txt -DestinationPath fixture.zip -ErrorAction Stop"
+mv fixture.zip "$archive"
+mv payload.txt expected.txt
+
+# 只对选路隐藏 unzip，PowerShell 仍使用正常的系统环境。
+unset -f unzip
+original_path=$PATH
+powershell.exe() { PATH="$original_path" "$ps_exe" "$@"; }
+tar() { echo "Windows ZIP 不应交给 tar" >&2; return 1; }
+mkdir empty
+(PATH="$PWD/empty" extract "$archive")
+cmp expected.txt payload.txt
+echo "摘要拒绝、unzip 优先及 PowerShell ZIP 内容校验均通过。"
