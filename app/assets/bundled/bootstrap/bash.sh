@@ -259,22 +259,16 @@
              # We're doing something related to displaying the prompt.  Let the
              # prompt set the title instead of me.
              return
-         else
-             # If we're in a subshell, then the prompt won't be re-displayed to put
-             # us back into interactive mode, so let's not set the variable back.
-             # In other words, if you have a subshell like
-             #   (sleep 1; sleep 2)
-             # You want to see the 'sleep 2' as a set_command_title as well.
-             if [[ 0 -eq "${BASH_SUBSHELL:-}" ]]; then
-                 __bp_preexec_interactive_mode=""
-             fi
          fi
 
-         if  __bp_in_prompt_command "${BASH_COMMAND:-}"; then
-             # If we're executing something inside our prompt_command then we don't
-             # want to call preexec. Bash prior to 3.1 can't detect this at all :/
-             __bp_preexec_interactive_mode=""
+         if __bp_in_prompt_command "${BASH_COMMAND:-}"; then
+             # 追加的提示符回调可能晚于 __bp_interactive_mode 执行，需为下一条用户命令保留标记。
              return
+         fi
+
+         # 子 shell 不会重新显示提示符，保留标记让后续命令也能触发 preexec。
+         if [[ 0 -eq "${BASH_SUBSHELL:-}" ]]; then
+             __bp_preexec_interactive_mode=""
          fi
 
          local this_command
