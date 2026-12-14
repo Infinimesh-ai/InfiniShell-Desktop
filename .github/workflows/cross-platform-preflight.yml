@@ -485,6 +485,27 @@ jobs:
             protoc --version
           } 2>&1 | tee "$log_dir/toolchain.log"
 
+      - name: 验证 Bash 提示符回调后的命令块
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          WARP_SHELL_PATH="$(command -v bash)"
+          export WARP_SHELL_PATH
+          export WARP_INTEGRATION=1
+          export RUST_LOG=error,warpui_core::integration::driver=info
+          log="$UPSTREAM_ESSENCE_LOG_DIR/bash-prompt.log"
+          cargo run --locked -p integration --bin integration -- test_bash_bootstraps_with_prompt_command_array 2>&1 | tee "$log"
+          # 低于 Bash 5.1 的运行器会跳过此用例并返回成功，必须核对最后一步。
+          grep -F "Run 'echo after_prompt_callback' and verify block exists' succeeded" "$log"
+
+      - name: 验证 Windows 在缺少 unzip 时解压 cargo-binstall
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash script/test_cargo_binstall_windows 2>&1 | tee "$UPSTREAM_ESSENCE_LOG_DIR/binstall-zip.log"
+
       - name: 验证 Windows 安装登记与归属卸载
         if: matrix.platform == 'windows'
         shell: pwsh
