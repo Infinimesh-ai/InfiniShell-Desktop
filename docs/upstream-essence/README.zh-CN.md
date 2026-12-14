@@ -4,7 +4,9 @@
 
 ## 巡检基线
 
-最近一期为 [2026-12-07 评审](2026-12-07.md)，已审上游断点为 `46ce2b203bfefa4fb11b05abffcca2dc1d22f07f`。新增 26 个提交，选择性吸收 MCP/HTTP 安全依赖、终端密钥脱敏和三项测试稳定性修复。三组均已合入 main。[Linux 和 Windows 专项预检](https://github.com/Infinimesh-ai/InfiniShell-Desktop/actions/runs/48006410556)在候选 `376be0f1e` 全部通过，两平台各核对 26 项关键用例和 12 项双语用例的实际通过记录。下一轮从本期断点继续。
+最近一期为 [2026-12-14 评审](2026-12-14.md)，已审上游断点为 `54f0b85805bb112c7b23693bd81753bc1897d731`。本期检查 44 个提交，已在候选分支修复 Bash 追加提示符回调后丢失命令块、Windows 缺少 `unzip` 时无法解压 cargo-binstall ZIP 两个问题。本机定向回归、双语与编译检查通过。候选尚未合入 main，Linux 和 Windows 原生预检待运行。下一轮从本期断点继续。
+
+[2026-12-07 评审](2026-12-07.md)，已审上游断点为 `46ce2b203bfefa4fb11b05abffcca2dc1d22f07f`。新增 26 个提交，选择性吸收 MCP/HTTP 安全依赖、终端密钥脱敏和三项测试稳定性修复。三组均已合入 main。[Linux 和 Windows 专项预检](https://github.com/Infinimesh-ai/InfiniShell-Desktop/actions/runs/48006410556)在候选 `376be0f1e` 全部通过，两平台各核对 26 项关键用例和 12 项双语用例的实际通过记录。
 
 [2026-11-30 评审](2026-11-30.md) 检查 21 个提交，断点为 `3a09ce1a594023ae699deb2b7d2ea22968949cdf`，本期无新增高价值候选。遥测宏外冗余工作和 ACP 消息确认留作观察。
 
