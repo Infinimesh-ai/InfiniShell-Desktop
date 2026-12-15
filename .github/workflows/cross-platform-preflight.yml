@@ -495,7 +495,9 @@ jobs:
           export WARP_INTEGRATION=1
           export RUST_LOG=error,warpui_core::integration::driver=info
           log="$UPSTREAM_ESSENCE_LOG_DIR/bash-prompt.log"
-          cargo run --locked -p integration --bin integration -- test_bash_bootstraps_with_prompt_command_array 2>&1 | tee "$log"
+          # 即使使用测试窗口，winit 在 Linux 创建事件循环时仍需显示服务。
+          xvfb-run -a -s '-screen 0 1600x1000x24' \
+            cargo run --locked -p integration --bin integration -- test_bash_bootstraps_with_prompt_command_array 2>&1 | tee "$log"
           # 低于 Bash 5.1 的运行器会跳过此用例并返回成功，必须核对最后一步。
           grep -F "Run 'echo after_prompt_callback' and verify block exists' succeeded" "$log"
 
