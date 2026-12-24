@@ -388,6 +388,12 @@ jobs:
         test(aborting_remote_run_command_kills_process_and_clears_in_progress_request) |
         test(terminal::cli_agent_sessions::plugin_manager::) |
         test(ai::agent_providers::tools::) |
+        test(ai::agent_providers::chat_stream::budget_tests::) |
+        test(terminal::conversation_restoration::tests::) |
+        test(terminal::model::blocks::tests::) |
+        test(ai::blocklist::context_model::tests::) |
+        test(restores_cli_subagent) |
+        test(fork_replay_does_not_reprocess_completed_restored_output) |
         test(ai::agent_providers::chat_stream::skill_tests::) |
         test(settings_view::cloud_sync_page::tests::) |
         test(cli_subagent_sizes) |
@@ -500,6 +506,34 @@ jobs:
             cargo run --locked -p integration --bin integration -- test_bash_bootstraps_with_prompt_command_array 2>&1 | tee "$log"
           # 低于 Bash 5.1 的运行器会跳过此用例并返回成功，必须核对最后一步。
           grep -F "Run 'echo after_prompt_callback' and verify block exists' succeeded" "$log"
+
+      - name: 验证历史恢复与真实终端继续执行
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          WARP_SHELL_PATH="$(command -v bash)"
+          export WARP_SHELL_PATH
+          export WARP_INTEGRATION=1
+          export WARPUI_USE_REAL_DISPLAY_IN_INTEGRATION_TESTS=1
+          export RUST_LOG=error,warpui_core::integration::driver=info
+          export WARP_INTEGRATION_TEST_ARTIFACTS_DIR="$UPSTREAM_ESSENCE_LOG_DIR/history-restoration"
+          log="$UPSTREAM_ESSENCE_LOG_DIR/history-restoration.log"
+          xvfb-run -a -s '-screen 0 1600x1000x24' \
+            cargo run --locked -p integration --bin integration \
+              --features warpui/test-util,rust-embed/debug-embed \
+              -- test_agent_batch_restoration_continues_shell 2>&1 | tee "$log"
+          grep -F "截取恢复后的窗口并导出 TUI 历史快照' succeeded" "$log"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["WARP_INTEGRATION_TEST_ARTIFACTS_DIR"])
+          screenshots = list(root.rglob("agent_batch_restoration.png"))
+          assert screenshots, "缺少历史恢复窗口截图"
+          for screenshot in screenshots:
+              assert screenshot.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), screenshot
+          PY
 
       - name: 验证 Windows 在缺少 unzip 时解压 cargo-binstall
         if: matrix.platform == 'windows'
@@ -636,6 +670,8 @@ jobs:
             echo 'cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 -p mcp -p remote_server -p warp_util -p warp_completer -p http_client -p websocket -p warp_files -p channel_versions -p simple_logger --lib'
             cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 -p mcp -p remote_server -p warp_util -p warp_completer -p http_client -p websocket -p warp_files -p channel_versions -p simple_logger --lib
             cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 \
+              -p ai --lib -E 'test(agent::action_result::convert::tests::)'
+            cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 \
               -p simple_logger --lib --stress-count 100 \
               -E 'test(=manager::tests::simple_logger_with_rotation_rolls_active_file_over_when_threshold_exceeded)'
             cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 \
@@ -674,7 +710,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test_filter="(package(warp) & ($APP_FILTER)) | (package(warp_tui) & (test(=terminal_session_view::tests::shell_completion_source_warmup_loads_path_executables) | test(tui_diff_storage::tests::)))"
+          test_filter="(package(warp) & ($APP_FILTER)) | (package(warp_tui) & (test(=terminal_session_view::tests::shell_completion_source_warmup_loads_path_executables) | test(tui_diff_storage::tests::) | test(restor)))"
           {
             echo "cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 -p warp -p warp_tui --lib --features $APP_FEATURES -E '$test_filter'"
             cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 -p warp -p warp_tui --lib --features "$APP_FEATURES" -E "$test_filter"
@@ -695,6 +731,8 @@ jobs:
           path: |
             ${{ runner.temp }}/upstream-essence/*.log
             ${{ runner.temp }}/upstream-essence/*.json
+            ${{ runner.temp }}/upstream-essence/history-restoration/**/*.png
+            ${{ runner.temp }}/upstream-essence/history-restoration/**/*.json
             ${{ runner.temp }}/upstream-essence/windows-registration/*.log
             ${{ runner.temp }}/upstream-essence/windows-registration/*.json
             ${{ runner.temp }}/upstream-essence/windows-registration/completed.txt

@@ -326,6 +326,8 @@ integration_tests! {
     #[ignore = "Affected by agent_view feature flag UI changes"]
     test_selection_last_to_ai_lines,
     test_restored_ai_block_renders_mermaid_and_local_images,
+    #[ignore = "手动历史恢复验收需要真实显示器，并检查 GUI 截图及 TUI 恢复快照"]
+    test_agent_batch_restoration_continues_shell,
     #[ignore = "手动视觉验收需要真实显示器，并检查中英文原生截图"]
     test_long_response_error_visual_preview,
 

@@ -1,4 +1,5 @@
 mod assertions;
+mod batch_restoration;
 pub mod llm_judge;
 mod long_response;
 mod step;
@@ -11,6 +12,7 @@ use std::io::Write;
 use std::sync::Mutex;
 
 pub use assertions::*;
+pub use batch_restoration::*;
 pub use long_response::long_response_error_visual_steps;
 pub use step::*;
 pub use stop_task::*;

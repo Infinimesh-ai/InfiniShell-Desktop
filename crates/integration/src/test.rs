@@ -2,6 +2,7 @@
 //! src/integration.rs and src/bin/integration.rs in order to register them
 //! to be run.
 
+mod agent_batch_restoration;
 mod agent_mode;
 mod agent_stop;
 mod ai_assistant;
@@ -57,6 +58,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+pub use agent_batch_restoration::*;
 pub use agent_mode::*;
 pub use agent_stop::*;
 pub use ai_assistant::*;
