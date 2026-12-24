@@ -1,4 +1,105 @@
+use serde_json::{Value, json};
+use warp_multi_agent_api::call_mcp_tool_result::{self, success};
+use warp_multi_agent_api::mcp_resource_content;
+
 use super::*;
+
+fn convert_mcp_success(response: Value) -> Vec<success::Result> {
+    let result = serde_json::from_value(response).expect("应为有效的 MCP 响应");
+    let result =
+        api::request::input::tool_call_result::Result::try_from(CallMCPToolResult::Success {
+            result,
+        })
+        .expect("应能转换 MCP 响应");
+    let api::request::input::tool_call_result::Result::CallMcpTool(result) = result else {
+        panic!("应为 MCP 工具结果");
+    };
+    let Some(call_mcp_tool_result::Result::Success(success)) = result.result else {
+        panic!("应为成功的 MCP 工具结果");
+    };
+    success.results
+}
+
+#[test]
+fn mcp_success_preserves_structured_records_alongside_content() {
+    let records = json!({"runs": [{"id": "run-1"}, {"id": "run-中文-2"}]});
+    let results = convert_mcp_success(json!({
+        "content": [
+            {"type": "text", "text": "Found two runs."},
+            {"type": "image", "data": "aW1hZ2U=", "mimeType": "image/png"},
+            {"type": "resource", "resource": {
+                "uri": "test://run-log", "text": "Complete", "mimeType": "text/plain"
+            }}
+        ],
+        "structuredContent": records,
+    }));
+
+    let [summary, image, resource, structured] = results.as_slice() else {
+        panic!("应保留四个结果，实际为 {results:?}");
+    };
+    assert_eq!(
+        summary.result,
+        Some(success::result::Result::Text(success::result::Text {
+            text: "Found two runs.".into(),
+        })),
+    );
+    assert_eq!(
+        image.result,
+        Some(success::result::Result::Image(success::result::Image {
+            data: b"aW1hZ2U=".to_vec(),
+            mime_type: "image/png".into(),
+        })),
+    );
+    assert_eq!(
+        resource.result,
+        Some(success::result::Result::Resource(api::McpResourceContent {
+            uri: "test://run-log".into(),
+            content_type: Some(mcp_resource_content::ContentType::Text(
+                mcp_resource_content::Text {
+                    content: "Complete".into(),
+                    mime_type: "text/plain".into(),
+                },
+            )),
+        })),
+    );
+    let Some(success::result::Result::Text(text)) = &structured.result else {
+        panic!("结构化记录应作为 JSON 文本保留");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&text.text).unwrap(), records);
+}
+
+#[test]
+fn mcp_success_with_only_structured_content_produces_a_text_result() {
+    let results = convert_mcp_success(json!({
+        "content": [],
+        "structuredContent": {"id": "run-1"},
+    }));
+
+    assert_eq!(
+        results,
+        vec![success::Result {
+            result: Some(success::result::Result::Text(success::result::Text {
+                text: r#"{"id":"run-1"}"#.into(),
+            })),
+        }],
+    );
+}
+
+#[test]
+fn mcp_success_without_structured_content_keeps_existing_text_only() {
+    let results = convert_mcp_success(json!({
+        "content": [{"type": "text", "text": "Complete"}],
+    }));
+
+    assert_eq!(
+        results,
+        vec![success::Result {
+            result: Some(success::result::Result::Text(success::result::Text {
+                text: "Complete".into(),
+            })),
+        }],
+    );
+}
 
 #[test]
 fn mcp_tool_result_preserves_embedded_resource_contents() {

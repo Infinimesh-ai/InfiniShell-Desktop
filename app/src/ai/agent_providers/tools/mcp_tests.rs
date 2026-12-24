@@ -10,10 +10,38 @@
 use std::sync::Arc;
 
 use rmcp::model::{Resource, Tool};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{build_mcp_tool_defs, function_name};
-use crate::ai::agent::{MCPContext, MCPServer};
+use crate::ai::agent::task::TaskId;
+use crate::ai::agent::{
+    AIAgentActionResult, AIAgentActionResultType, CallMCPToolResult, MCPContext, MCPServer,
+};
+use crate::ai::agent_providers::tools::serialize_action_result;
+
+#[test]
+fn serialize_mcp_action_result_preserves_structured_record_ids() {
+    let result = AIAgentActionResult {
+        id: "call-mcp-1".to_owned().into(),
+        task_id: TaskId::new("task-1".to_owned()),
+        result: AIAgentActionResultType::CallMCPTool(CallMCPToolResult::Success {
+            result: serde_json::from_value(json!({
+                "content": [{"type": "text", "text": "Found two runs."}],
+                "structuredContent": {"runs": [{"id": "run-1"}, {"id": "run-中文-2"}]},
+            }))
+            .unwrap(),
+        }),
+    };
+
+    let serialized = serialize_action_result(&result).unwrap();
+
+    let value: Value = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(value["status"], "ok");
+    let content = value["content"].as_str().unwrap();
+    assert!(content.contains("Found two runs."));
+    assert!(content.contains("run-1"));
+    assert!(content.contains("run-中文-2"));
+}
 
 /// 构造一个 `rmcp::model::Tool`,带最小输入 schema。
 fn mk_tool(name: &'static str, desc: &'static str) -> Tool {

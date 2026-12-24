@@ -964,6 +964,12 @@ fn convert_mcp_tool_call_result(
                     }
                 }
             })
+            // 当前协议没有独立的结构化字段，将 JSON 作为文本保留给模型。
+            .chain(val.structured_content.map(|content| {
+                result::Result::Text(result::Text {
+                    text: content.to_string(),
+                })
+            }))
             .map(|result| success::Result {
                 result: Some(result),
             })
