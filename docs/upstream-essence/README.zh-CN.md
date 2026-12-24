@@ -4,7 +4,9 @@
 
 ## 巡检基线
 
-最近一期为 [2026-12-14 评审](2026-12-14.md)，已审上游断点为 `54f0b85805bb112c7b23693bd81753bc1897d731`。本期检查 44 个提交。Bash 追加提示符回调后丢失命令块、Windows 缺少 `unzip` 时无法解压 cargo-binstall ZIP 两项修复均已合入 main。本机验证和 [Linux 与 Windows 专项预检](https://github.com/Infinimesh-ai/InfiniShell-Desktop/actions/runs/49465073023) 均通过，已核对 `597c09c84` 的命令块断言、原生 PowerShell 解压记录及两端工件摘要。下一轮从本期断点继续。
+最近一期为 [2026-12-21 评审](2026-12-21.md)，已审上游断点为 `44784ab29ae8a3a77b198539978c788b60f6afe4`。本期检查 29 个提交，MCP 结构化成功结果、历史恢复批处理与重放事件分类两组修复已完成本地候选，并补齐真实 TUI 冷恢复发现的启动状态丢失问题。127 项应用/TUI 回归、6 项 MCP 转换、14 项本地化、两条 `cargo check` 及 GUI/TUI 实机验收均通过。候选尚未推送或合入 main，Linux/Windows 专项待执行；实现与证据见本期报告。下一轮从该断点继续。
+
+[2026-12-14 评审](2026-12-14.md)，已审上游断点为 `54f0b85805bb112c7b23693bd81753bc1897d731`。本期检查 44 个提交。Bash 追加提示符回调后丢失命令块、Windows 缺少 `unzip` 时无法解压 cargo-binstall ZIP 两项修复均已合入 main。本机验证和 [Linux 与 Windows 专项预检](https://github.com/Infinimesh-ai/InfiniShell-Desktop/actions/runs/49465073023) 均通过，已核对 `597c09c84` 的命令块断言、原生 PowerShell 解压记录及两端工件摘要。
 
 [2026-12-07 评审](2026-12-07.md)，已审上游断点为 `46ce2b203bfefa4fb11b05abffcca2dc1d22f07f`。新增 26 个提交，选择性吸收 MCP/HTTP 安全依赖、终端密钥脱敏和三项测试稳定性修复。三组均已合入 main。[Linux 和 Windows 专项预检](https://github.com/Infinimesh-ai/InfiniShell-Desktop/actions/runs/48006410556)在候选 `376be0f1e` 全部通过，两平台各核对 26 项关键用例和 12 项双语用例的实际通过记录。
 
