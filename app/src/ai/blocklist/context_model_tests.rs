@@ -33,6 +33,7 @@ use crate::code_review::git_repo_model::GitRepoStatusModel;
 use crate::code_review::github_repo_model::GitHubRepoModel;
 use crate::terminal::color::{self, Colors};
 use crate::terminal::event_listener::ChannelEventListener;
+use crate::terminal::model::block::SerializedBlock;
 use crate::terminal::model::test_utils::block_size;
 use crate::terminal::model::{BlockId, TerminalModel};
 use crate::test_util::settings::initialize_history_persistence_for_tests;
@@ -268,6 +269,28 @@ fn build_test_context_model(app: &mut App) -> ModelHandle<BlocklistAIContextMode
             conversation_selection,
         )
     })
+}
+
+#[test]
+fn restored_commands_remain_available_for_explicit_attachment() {
+    App::test((), |mut app| async move {
+        let model = build_test_context_model(&mut app);
+        let block = SerializedBlock::new_for_test(b"checkout".to_vec(), b"done".to_vec());
+        model.read(&app, |model, _| {
+            model
+                .terminal_model
+                .lock()
+                .block_list_mut()
+                .insert_restored_block(&block);
+            let Some(AIAgentContext::Block(attached)) =
+                model.transform_block_to_context(&block.id, false)
+            else {
+                panic!("缺少显式附加的历史命令块");
+            };
+            assert_eq!(attached.command, "checkout");
+            assert!(!attached.is_auto_attached);
+        });
+    });
 }
 
 /// Builds context state for a TUI conversation surface.

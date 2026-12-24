@@ -57,31 +57,35 @@ pub fn prepare_conversation_block_restoration(
     terminal_model: &mut TerminalModel,
 ) -> ConversationBlockRestorationPlan {
     let serialized_items = conversation.to_serialized_blocklist_items();
-    if !serialized_items.is_empty() {
-        let block_list = terminal_model.block_list_mut();
-        for item in &serialized_items {
-            match item {
-                SerializedBlockListItem::Command { block } => {
-                    // Zap 的 `to_serialized_blocklist_items` 复用持久化的 block id
-                    // (CLI subagent 视图按 block id 归属,不能每次重新生成),
-                    // 所以同一个 block 可能已经随 terminal 创建时的 serialized blocks
-                    // 预加载进来了。没有这个守卫时,从历史列表把会话打开进一个已有
-                    // terminal 会让同一条命令 block 出现两次。
-                    if block_list.block_with_id(&block.id).is_some() {
-                        continue;
-                    }
-                    block_list.insert_restored_block(block);
-                }
-            }
-        }
-    }
+    terminal_model
+        .block_list_mut()
+        .insert_restored_blocks(serialized_items.iter().map(|item| match item {
+            SerializedBlockListItem::Command { block } => block.as_ref(),
+        }));
 
     let exchanges = exchanges_for_blocklist(conversation);
-    let command_block_indices = command_block_indices_for_exchanges(
-        terminal_model,
-        exchanges.iter().copied(),
-        exchanges.len(),
-    );
+    // 只在本会话命令中定位，避免匹配较早的 setup 块；预加载的稳定 ID 仍参与匹配。
+    let mut command_blocks: Vec<_> = serialized_items
+        .iter()
+        .filter_map(|item| {
+            let SerializedBlockListItem::Command { block } = item;
+            let block = terminal_model.block_list().block_with_id(&block.id)?;
+            if block.is_background() {
+                return None;
+            }
+            block
+                .start_ts()
+                .map(|timestamp| (block.index(), *timestamp))
+        })
+        .collect();
+    // 预加载块和新插入块可能交错，按历史时间而非物理追加次序匹配。
+    command_blocks.sort_by_key(|(index, timestamp)| (*timestamp, *index));
+    let exchange_timestamps: Vec<_> = exchanges
+        .iter()
+        .map(|exchange| exchange.start_time)
+        .collect();
+    let command_block_indices =
+        find_block_indices_for_exchange_timestamps(&command_blocks, &exchange_timestamps);
     let exchanges = exchanges
         .into_iter()
         .zip(command_block_indices)

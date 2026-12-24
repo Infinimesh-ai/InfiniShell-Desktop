@@ -613,6 +613,11 @@ impl<'a> SharedSessionScrollbackBlocks<'a> {
     }
 }
 
+enum RestoreSource {
+    Terminal(BootstrapStage),
+    Conversation,
+}
+
 impl BlockList {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -3021,20 +3026,40 @@ impl BlockList {
     /// This is used to insert a block snapshot from a CLI agent conversation
     /// into an already-initialized block list.
     pub fn insert_restored_block(&mut self, block: &SerializedBlock) {
-        let did_active_block_receive_precmd = self.active_block().has_received_precmd();
-        let mut processor = Processor::new();
-        self.restore_block(block, BootstrapStage::PostBootstrapPrecmd, &mut processor);
-        // restore_block consumed the previous active block and made the restored
-        // block the new active (finished) block. Create a fresh active block so
-        // the terminal can continue accepting input.
-        self.create_new_block(
-            BlockId::new(),
-            self.bootstrap_stage,
-            did_active_block_receive_precmd
-                .then(|| self.last_populated_precmd_payload.clone())
-                .flatten(),
-            None,
-        );
+        self.insert_restored_blocks(std::iter::once(block));
+    }
+
+    /// 批量追加会话历史，仅在有新增块时创建一个带实时提示符的可写块。
+    pub fn insert_restored_blocks<'a>(
+        &mut self,
+        blocks: impl Iterator<Item = &'a SerializedBlock>,
+    ) {
+        let bootstrap_block_was_started =
+            !self.is_bootstrapping_precmd_done() && self.active_block().started();
+        let prompt_metadata = self
+            .active_block()
+            .has_received_precmd()
+            .then(|| self.last_populated_precmd_payload.clone())
+            .flatten();
+        let mut inserted = false;
+        for block in blocks {
+            // CLI 子代理快照复用持久化 ID；同时排除预加载块和同一批内的重复项。
+            if self.block_with_id(&block.id).is_some() {
+                continue;
+            }
+            // 每份快照独立解析，防止末尾未完成的 ANSI 转义吞掉下一条命令。
+            self.restore_block_from(block, RestoreSource::Conversation, &mut Processor::new());
+            inserted = true;
+        }
+        if !inserted {
+            return;
+        }
+        self.create_new_block(BlockId::new(), self.bootstrap_stage, prompt_metadata, None);
+        if bootstrap_block_was_started {
+            // 历史可能先于 InitShell 到达；保留启动证据，使首个完成钩子仍能推进生命周期。
+            self.start_active_block();
+            self.update_active_block_height();
+        }
 
         self.active_block_mut().disable_reset_grid_checks();
     }
@@ -3282,6 +3307,15 @@ impl BlockList {
         bootstrap_stage: BootstrapStage,
         processor: &mut Processor,
     ) {
+        self.restore_block_from(block, RestoreSource::Terminal(bootstrap_stage), processor);
+    }
+
+    fn restore_block_from(
+        &mut self,
+        block: &SerializedBlock,
+        source: RestoreSource,
+        processor: &mut Processor,
+    ) {
         let prompt_metadata = PromptMetadata {
             pwd: block.pwd.clone(),
             git_head: block.git_head.clone(),
@@ -3300,10 +3334,16 @@ impl BlockList {
 
         self.create_new_block(
             block.id.clone(),
-            bootstrap_stage,
+            match source {
+                RestoreSource::Terminal(stage) => stage,
+                RestoreSource::Conversation => BootstrapStage::PostBootstrapPrecmd,
+            },
             Some(prompt_metadata),
             block.is_local,
         );
+        if matches!(source, RestoreSource::Conversation) {
+            self.active_block_mut().mark_restored_after_bootstrap();
+        }
         if let Some(shell_host) = &block.shell_host {
             self.active_block_mut().set_shell_host(shell_host.clone());
         }

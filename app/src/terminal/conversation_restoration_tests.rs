@@ -1,13 +1,19 @@
 use std::collections::HashMap;
 
 use chrono::{Local, TimeZone};
+use prost_types::Timestamp;
 use warp_multi_agent_api as api;
 use warp_terminal::model::BlockIndex;
 
-use super::find_block_indices_for_exchange_timestamps;
+use super::{find_block_indices_for_exchange_timestamps, prepare_conversation_block_restoration};
 use crate::AIConversationId;
 use crate::ai::agent::conversation::AIConversation;
+use crate::ai::blocklist::SerializedBlockListItem;
+use crate::terminal::TerminalModel;
 use crate::terminal::view::ConversationRestorationInNewPaneType;
+use crate::test_util::ai_agent_tasks::{
+    create_api_subtask, create_api_task, create_subagent_tool_call_message,
+};
 
 /// Helper: create a `DateTime<Local>` from a unix timestamp in seconds.
 fn ts(secs: i64) -> chrono::DateTime<Local> {
@@ -269,6 +275,277 @@ fn agent_output(id: &str, request_id: &str) -> api::Message {
         request_id: request_id.to_string(),
         timestamp: None,
     }
+}
+
+fn user_query_with_command(
+    id: &str,
+    exchange_start: i64,
+    command_start: i64,
+    command: &str,
+) -> api::Message {
+    let mut message = user_query_with_pwd(id, id, "resume", "/work");
+    let Some(api::message::Message::UserQuery(query)) = &mut message.message else {
+        unreachable!();
+    };
+    query.context.as_mut().unwrap().current_time = Some(Timestamp {
+        seconds: exchange_start,
+        nanos: 0,
+    });
+    query.referenced_attachments.insert(
+        id.to_owned(),
+        api::Attachment {
+            value: Some(api::attachment::Value::ExecutedShellCommand(
+                api::ExecutedShellCommand {
+                    command_id: id.to_owned(),
+                    command: command.to_owned(),
+                    started_ts: Some(Timestamp {
+                        seconds: command_start,
+                        nanos: 0,
+                    }),
+                    finished_ts: Some(Timestamp {
+                        seconds: command_start,
+                        nanos: 0,
+                    }),
+                    ..Default::default()
+                },
+            )),
+        },
+    );
+    message
+}
+
+#[test]
+fn after_view_restore_batches_commands_and_excludes_unrelated_setup() {
+    let mut model = TerminalModel::mock(None, None);
+    let setup_index = model.block_list().active_block_index();
+    model.simulate_block("setup", "");
+    model
+        .block_list_mut()
+        .block_at_mut(setup_index)
+        .unwrap()
+        .override_start_ts(ts(7));
+    let original_count = model.block_list().blocks().len();
+    let conversation = AIConversation::new_restored(
+        AIConversationId::new(),
+        vec![create_api_task(
+            "root-task",
+            vec![
+                user_query_with_command("first", 5, 10, "echo first"),
+                agent_output("agent-first", "first"),
+                user_query_with_command("second", 20, 30, "echo second"),
+                agent_output("agent-second", "second"),
+            ],
+        )],
+        None,
+    )
+    .unwrap();
+
+    let exchanges =
+        prepare_conversation_block_restoration(&conversation, &mut model).into_exchanges();
+
+    assert_eq!(model.block_list().blocks().len() - original_count, 3);
+    let commands: Vec<_> = exchanges
+        .iter()
+        .map(|exchange| {
+            model
+                .block_list()
+                .block_at(exchange.command_block_index().unwrap())
+                .unwrap()
+                .command_to_string()
+        })
+        .collect();
+    assert_eq!(commands, ["echo first", "echo second"]);
+}
+
+fn conversation_with_stable_cli_block(following_messages: Vec<api::Message>) -> AIConversation {
+    let mut query = user_query_with_pwd("user", "request", "resume", "/work");
+    let Some(api::message::Message::UserQuery(user_query)) = &mut query.message else {
+        unreachable!();
+    };
+    user_query.context.as_mut().unwrap().current_time = Some(Timestamp {
+        seconds: 5,
+        nanos: 0,
+    });
+    let call = api::Message {
+        id: "call".into(),
+        task_id: "root-task".into(),
+        request_id: "request".into(),
+        timestamp: Some(Timestamp {
+            seconds: 10,
+            nanos: 0,
+        }),
+        message: Some(api::message::Message::ToolCall(api::message::ToolCall {
+            tool_call_id: "shell".into(),
+            tool: Some(api::message::tool_call::Tool::RunShellCommand(
+                api::message::tool_call::RunShellCommand {
+                    command: "ssh jump".into(),
+                    ..Default::default()
+                },
+            )),
+        })),
+        ..Default::default()
+    };
+    let result = api::Message {
+        id: "result".into(),
+        task_id: "root-task".into(),
+        request_id: "request".into(),
+        timestamp: Some(Timestamp {
+            seconds: 11,
+            nanos: 0,
+        }),
+        message: Some(api::message::Message::ToolCallResult(
+            api::message::ToolCallResult {
+                tool_call_id: "shell".into(),
+                result: Some(api::message::tool_call_result::Result::RunShellCommand(
+                    api::RunShellCommandResult {
+                        command: "ssh jump".into(),
+                        result: Some(api::run_shell_command_result::Result::CommandFinished(
+                            api::ShellCommandFinished {
+                                command_id: "stable-cli-block".into(),
+                                output: "history".into(),
+                                ..Default::default()
+                            },
+                        )),
+                        ..Default::default()
+                    },
+                )),
+                // 恢复 exchange 使用最后一项输入的时间，避免落入无序消息时间戳回退。
+                context: Some(api::InputContext {
+                    current_time: Some(Timestamp {
+                        seconds: 5,
+                        nanos: 0,
+                    }),
+                    ..Default::default()
+                }),
+            },
+        )),
+        ..Default::default()
+    };
+    let mut child_call = create_subagent_tool_call_message(
+        "child",
+        "root-task",
+        "child-task",
+        Some(api::message::tool_call::subagent::Metadata::Cli(
+            api::message::tool_call::subagent::CliSubagent {
+                command_id: "stable-cli-block".into(),
+            },
+        )),
+    );
+    // 默认夹具的空 request_id 会切开 exchange；此调用属于同一次用户请求。
+    child_call.request_id = "request".into();
+    let mut messages = vec![
+        query,
+        call,
+        result,
+        child_call,
+        agent_output("agent", "request"),
+    ];
+    messages.extend(following_messages);
+    AIConversation::new_restored(
+        AIConversationId::new(),
+        vec![
+            create_api_task("root-task", messages),
+            create_api_subtask("child-task", "root-task", vec![]),
+        ],
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn after_view_restore_keeps_preloaded_cli_block_for_exchange_placement() {
+    let conversation = conversation_with_stable_cli_block(vec![]);
+    let serialized = conversation.to_serialized_blocklist_items();
+    let SerializedBlockListItem::Command { block } = &serialized[0];
+    assert_eq!(block.id.as_str(), "stable-cli-block");
+    let mut model = TerminalModel::mock(None, None);
+    model.block_list_mut().insert_restored_block(block);
+    let preloaded_index = model.block_list().block_index_for_id(&block.id).unwrap();
+    let setup_index = model.block_list().active_block_index();
+    model.simulate_block("unrelated setup", "");
+    model
+        .block_list_mut()
+        .block_at_mut(setup_index)
+        .unwrap()
+        .override_start_ts(ts(7));
+    let original_count = model.block_list().blocks().len();
+
+    let exchanges =
+        prepare_conversation_block_restoration(&conversation, &mut model).into_exchanges();
+
+    assert_eq!(model.block_list().blocks().len(), original_count);
+    assert_eq!(exchanges[0].command_block_index(), Some(preloaded_index));
+    assert_eq!(
+        model
+            .block_list()
+            .block_at(preloaded_index)
+            .unwrap()
+            .command_to_string(),
+        "ssh jump"
+    );
+}
+
+#[test]
+fn after_view_restore_matches_interleaved_preloaded_and_earlier_commands() {
+    // 后续消息引用时间更早的命令，使序列化顺序和实际追加顺序均与时间顺序不同。
+    let conversation = conversation_with_stable_cli_block(vec![
+        user_query_with_command("earlier", 1, 2, "echo earlier"),
+        agent_output("agent-earlier", "earlier"),
+    ]);
+    let serialized = conversation.to_serialized_blocklist_items();
+    assert_eq!(serialized.len(), 2);
+    let SerializedBlockListItem::Command { block: preloaded } = &serialized[0];
+    assert_eq!(preloaded.id.as_str(), "stable-cli-block");
+    let mut model = TerminalModel::mock(None, None);
+    model.block_list_mut().insert_restored_block(preloaded);
+    let preloaded_index = model
+        .block_list()
+        .block_index_for_id(&preloaded.id)
+        .unwrap();
+    let original_count = model.block_list().blocks().len();
+
+    let exchanges =
+        prepare_conversation_block_restoration(&conversation, &mut model).into_exchanges();
+
+    assert_eq!(model.block_list().blocks().len() - original_count, 2);
+    assert_eq!(exchanges.len(), 2);
+    // 展示顺序由 Task::new_restored_root 按开始时间排序，身份不能依赖原消息下标。
+    let later_exchange = exchanges
+        .iter()
+        .find(|entry| {
+            entry
+                .exchange()
+                .added_message_ids
+                .iter()
+                .any(|id| &**id == "user")
+        })
+        .expect("缺少原请求对应的 exchange");
+    let earlier_exchange = exchanges
+        .iter()
+        .find(|entry| {
+            entry
+                .exchange()
+                .added_message_ids
+                .iter()
+                .any(|id| &**id == "earlier")
+        })
+        .expect("缺少引用早期命令的 exchange");
+    assert_eq!(later_exchange.exchange().start_time, ts(5));
+    assert_eq!(earlier_exchange.exchange().start_time, ts(1));
+    assert_eq!(later_exchange.command_block_index(), Some(preloaded_index));
+    let earlier_index = earlier_exchange.command_block_index().unwrap();
+    assert!(earlier_index > preloaded_index);
+    let earlier = model.block_list().block_at(earlier_index).unwrap();
+    assert_eq!(earlier.command_to_string(), "echo earlier");
+    assert_eq!(earlier.start_ts(), Some(&ts(2)));
+    assert_eq!(
+        model
+            .block_list()
+            .block_at(preloaded_index)
+            .unwrap()
+            .start_ts(),
+        Some(&ts(10))
+    );
 }
 
 /// A restored conversation whose first exchange ran in `initial` and whose

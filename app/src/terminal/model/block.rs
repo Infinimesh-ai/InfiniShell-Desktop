@@ -422,6 +422,9 @@ pub struct Block {
     /// Only set on restored blocks. Indicates whether the block was local or from a remote session.
     restored_block_was_local: Option<bool>,
 
+    /// 视图创建后插入的会话历史；保留显示阶段，但完成事件不得视为实时用户命令。
+    restored_after_bootstrap: bool,
+
     /// Tracks which views (terminal and/or agent conversations) this block should be visible in.
     ///
     /// This is only used if `FeatureFlag::AgentView` is enabled.
@@ -528,6 +531,9 @@ pub struct PromptInfo {
 
 impl From<&Block> for BlockType {
     fn from(block: &Block) -> Self {
+        if block.restored_after_bootstrap {
+            return BlockType::Restored;
+        }
         if block.is_for_in_band_command {
             return BlockType::InBandCommand;
         }
@@ -1025,6 +1031,7 @@ impl Block {
             leading_linefeeds_ignored: 0,
             is_ai_ugc_telemetry_enabled,
             restored_block_was_local: None,
+            restored_after_bootstrap: false,
             agent_view_visibility: match conversation_id {
                 Some(id) => AgentViewVisibility::new_from_conversation(id),
                 None => AgentViewVisibility::new_from_terminal(),
@@ -1378,6 +1385,10 @@ impl Block {
 
     pub fn is_restored(&self) -> bool {
         matches!(self.bootstrap_stage, BootstrapStage::RestoreBlocks)
+    }
+
+    pub(super) fn mark_restored_after_bootstrap(&mut self) {
+        self.restored_after_bootstrap = true;
     }
 
     /// Whether this is a background output block. Background output blocks are

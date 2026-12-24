@@ -7,13 +7,16 @@ use warpui::units::IntoLines;
 use super::*;
 use crate::ai::agent::AIAgentActionId;
 use crate::settings::TerminalSpacing;
+use crate::terminal::color::{self, Colors};
 use crate::terminal::event::Event;
-use crate::terminal::model::ansi::Handler;
+use crate::terminal::model::ansi::{Handler, InitShellValue};
 use crate::terminal::model::block::AgentInteractionMetadata;
+use crate::terminal::model::lifecycle::StartCommandOutcome;
 use crate::terminal::model::test_utils;
 use crate::terminal::model::test_utils::TestBlockListBuilder;
+use crate::terminal::shell::{ShellName, ShellType};
 use crate::terminal::view::{InlineBannerItem, InlineBannerType};
-use crate::terminal::{BlockListSettings, SizeUpdateReason};
+use crate::terminal::{BlockListSettings, ShellLaunchState, SizeUpdateReason, TerminalModel};
 
 pub fn input_string(block_list: &mut BlockList, input: &str) {
     for c in input.chars() {
@@ -1882,6 +1885,217 @@ fn unfiltered_transcript_scope_shows_restored_conversation_command_blocks() {
         AgentViewVisibility::Agent { .. }
     ));
     assert!(restored_block.is_visible(block_list.transcript_scope()));
+}
+
+#[test]
+fn replayed_conversation_commands_do_not_emit_user_completions() {
+    let (tx, rx) = async_channel::unbounded();
+    let listener = ChannelEventListener::builder_for_test()
+        .with_terminal_events_tx(tx)
+        .build();
+    let mut blocks = new_bootstrapped_block_list(None, None, listener);
+    let first = SerializedBlock::new_for_test(b"checkout".to_vec(), b"done".to_vec());
+    let second = SerializedBlock::new_for_test(b"checkout".to_vec(), b"done".to_vec());
+    let _ = drain_terminal_events(&rx);
+
+    blocks.insert_restored_block(&first);
+    blocks.insert_restored_block(&second);
+    blocks.active_block_mut().start();
+    blocks.active_block_mut().finish(1);
+
+    let completions: Vec<_> = drain_terminal_events(&rx)
+        .into_iter()
+        .filter_map(|event| {
+            if let Event::BlockCompleted(event) = event {
+                Some(event.block_type)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(matches!(
+        completions.as_slice(),
+        [BlockType::Restored, BlockType::Restored, BlockType::User(_)]
+    ));
+}
+
+#[test]
+fn empty_restored_batch_leaves_active_block_in_place() {
+    let mut blocks = new_bootstrapped_block_list(None, None, ChannelEventListener::new_for_test());
+    let active_id = blocks.active_block_id().clone();
+
+    blocks.insert_restored_blocks(std::iter::empty());
+
+    assert_eq!(blocks.blocks().len(), 3);
+    assert_eq!(blocks.active_block_id(), &active_id);
+}
+
+#[test]
+fn restored_batch_before_init_shell_preserves_bootstrap_completion() {
+    let _recovery_disabled = FeatureFlag::TerminalLifecycleRecovery.override_enabled(false);
+    // 使用真实未初始化模型，避免 mock 自动完成 bootstrap 后掩盖启动期恢复问题。
+    let mut terminal = TerminalModel::new(
+        None,
+        test_utils::block_size(),
+        color::List::from(&Colors::default()),
+        ChannelEventListener::new_for_test(),
+        Arc::new(Background::default()),
+        false,
+        false,
+        false,
+        false,
+        false,
+        ObfuscateSecrets::No,
+        false,
+        None,
+        ShellLaunchState::ShellSpawned {
+            available_shell: None,
+            display_name: ShellName::blank(),
+            shell_type: ShellType::Zsh,
+        },
+    );
+    assert!(terminal.block_list().active_block().started());
+    let first = SerializedBlock::new_for_test(b"echo first".to_vec(), b"first".to_vec());
+    let second = SerializedBlock::new_for_test(b"echo second".to_vec(), b"second".to_vec());
+
+    terminal
+        .block_list_mut()
+        .insert_restored_blocks([&first, &second].into_iter());
+
+    assert_eq!(terminal.block_list().blocks().len(), 4);
+    assert!(!terminal.block_list().is_bootstrapping_precmd_done());
+    assert!(!terminal.block_list().active_block().has_received_precmd());
+    assert!(!terminal.block_list().active_block().finished());
+    terminal.init_shell(InitShellValue {
+        session_id: 77.into(),
+        shell: "zsh".to_owned(),
+        ..Default::default()
+    });
+    terminal.bootstrapped(BootstrappedValue {
+        session_id: Some(77),
+        shell: "zsh".to_owned(),
+        ..Default::default()
+    });
+    assert!(!terminal.block_list().is_bootstrapping_precmd_done());
+    let completion_metadata = CompletionMetadata {
+        exit_code: ExitCode::from(0),
+        next_block_id: BlockId::new(),
+    };
+    terminal.command_finished(CommandFinishedValue {
+        completion_metadata: completion_metadata.clone(),
+        session_id: Some(77),
+    });
+    terminal.precmd_with_completion_metadata(PrecmdValue {
+        completion_metadata: completion_metadata.clone(),
+        prompt_metadata: PromptMetadata {
+            session_id: Some(77),
+            pwd: Some("/live".to_owned()),
+            ..Default::default()
+        },
+    });
+
+    assert!(terminal.block_list().is_bootstrapping_precmd_done());
+    assert_eq!(
+        terminal.active_block_id(),
+        &completion_metadata.next_block_id
+    );
+    assert!(terminal.block_list().active_block().has_received_precmd());
+    assert!(!terminal.block_list().active_block().started());
+    assert_eq!(
+        terminal
+            .block_list()
+            .active_block()
+            .pwd()
+            .map(String::as_str),
+        Some("/live")
+    );
+    assert_eq!(
+        terminal.start_command_execution(),
+        StartCommandOutcome::Accepted
+    );
+}
+
+#[test]
+fn restored_batch_does_not_start_an_idle_bootstrap_block() {
+    let mut blocks = TestBlockListBuilder::new().build();
+    blocks.create_new_block(BlockId::new(), BootstrapStage::WarpInput, None, None);
+    assert!(!blocks.is_bootstrapping_precmd_done());
+    assert!(!blocks.active_block().started());
+    let restored = SerializedBlock::new_for_test(b"echo restored".to_vec(), vec![]);
+
+    blocks.insert_restored_blocks(std::iter::once(&restored));
+
+    assert!(!blocks.is_bootstrapping_precmd_done());
+    assert!(!blocks.active_block().started());
+    assert!(!blocks.active_block().has_received_precmd());
+}
+
+#[test]
+fn restored_batch_adds_one_writable_block_and_isolates_parser_state() {
+    let mut blocks = new_bootstrapped_block_list(None, None, ChannelEventListener::new_for_test());
+    let mut incomplete =
+        SerializedBlock::new_for_test(b"echo incomplete".to_vec(), b"output\x1b[".to_vec());
+    incomplete.completed_ts = None;
+    let completed =
+        SerializedBlock::new_for_test(b"echo completed".to_vec(), b"output\r\n".to_vec());
+
+    blocks.insert_restored_blocks([&incomplete, &completed].into_iter());
+
+    assert_eq!(blocks.blocks().len(), 6);
+    assert_eq!(blocks.blocks()[3].id(), &incomplete.id);
+    assert!(blocks.blocks()[3].started());
+    assert!(!blocks.blocks()[3].finished());
+    assert_eq!(blocks.blocks()[4].id(), &completed.id);
+    assert_eq!(blocks.blocks()[4].command_to_string(), "echo completed");
+    assert!(blocks.blocks()[4].finished());
+    assert!(!blocks.active_block().started());
+}
+
+#[test]
+fn restored_batch_skips_existing_and_repeated_block_ids() {
+    let mut blocks = new_bootstrapped_block_list(None, None, ChannelEventListener::new_for_test());
+    let existing = SerializedBlock::new_for_test(b"echo existing".to_vec(), vec![]);
+    let next = SerializedBlock::new_for_test(b"echo next".to_vec(), vec![]);
+    blocks.insert_restored_block(&existing);
+    let existing_index = blocks.block_index_for_id(&existing.id).unwrap();
+
+    blocks.insert_restored_blocks([&existing, &next, &next].into_iter());
+
+    assert_eq!(blocks.blocks().len(), 7);
+    assert_eq!(
+        blocks.block_index_for_id(&existing.id),
+        Some(existing_index)
+    );
+    assert_eq!(blocks.blocks()[5].id(), &next.id);
+    let active_id = blocks.active_block_id().clone();
+    blocks.insert_restored_blocks([&existing, &next].into_iter());
+    assert_eq!(blocks.blocks().len(), 7);
+    assert_eq!(blocks.active_block_id(), &active_id);
+}
+
+#[test]
+fn next_live_command_after_restored_batch_uses_live_prompt_metadata() {
+    let mut blocks = new_bootstrapped_block_list(None, None, ChannelEventListener::new_for_test());
+    blocks.apply_precmd_to_active(PromptMetadata {
+        pwd: Some("/live".into()),
+        git_branch: Some("live-branch".into()),
+        ..Default::default()
+    });
+    let mut first = SerializedBlock::new_for_test(b"echo first".to_vec(), vec![]);
+    first.pwd = Some("/history".into());
+    let second = SerializedBlock::new_for_test(b"echo second".to_vec(), vec![]);
+
+    blocks.insert_restored_blocks([&first, &second].into_iter());
+    let live_index = insert_block(&mut blocks, "echo live", "live output");
+
+    let live_block = blocks.block_at(live_index).unwrap();
+    assert_eq!(live_block.command_to_string(), "echo live");
+    assert_eq!(live_block.pwd().map(String::as_str), Some("/live"));
+    assert_eq!(
+        live_block.git_branch_name().map(String::as_str),
+        Some("live-branch")
+    );
+    assert!(matches!(BlockType::from(live_block), BlockType::User(_)));
 }
 
 #[test]

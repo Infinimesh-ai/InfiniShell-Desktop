@@ -2314,6 +2314,44 @@ fn fork_slash_command_keeps_a_conversation_without_a_resume_id_selected() {
 }
 
 #[test]
+fn restoring_a_tui_conversation_without_commands_keeps_the_live_block() {
+    App::test((), |mut app| async move {
+        let fixture = focus_test_fixture(&mut app);
+        let (view, _) = add_focus_test_session(&mut app, &fixture, true);
+        let conversation = forkable_tui_conversation_for_test("history without commands");
+        let conversation_id = conversation.id();
+        let (block_count, active_id) = view.read(&app, |view, _| {
+            let model = view.terminal_model.lock();
+            (
+                model.block_list().blocks().len(),
+                model.block_list().active_block_id().clone(),
+            )
+        });
+
+        view.update(&mut app, |view, ctx| {
+            view.replace_conversation_surface(
+                conversation,
+                TuiConversationRestoreOrigin::ConversationList,
+                TuiConversationRestoreTelemetryTarget::Local,
+                ctx,
+            );
+        });
+
+        view.read(&app, |view, ctx| {
+            let model = view.terminal_model.lock();
+            assert_eq!(model.block_list().blocks().len(), block_count);
+            assert_eq!(model.block_list().active_block_id(), &active_id);
+            assert_eq!(
+                view.conversation_selection
+                    .as_ref(ctx)
+                    .selected_conversation_id(ctx),
+                Some(conversation_id)
+            );
+        });
+    });
+}
+
+#[test]
 fn fork_slash_command_replaces_the_surface_and_renders_original_resume_guidance() {
     App::test((), |mut app| async move {
         let fixture = focus_test_fixture(&mut app);
