@@ -105,7 +105,8 @@ websocket = { path = "crates/websocket" }
 # here to copying-and-pasting versions.
 axum = "0.8.4"
 anyhow = "1.0"
-arboard = { version = "3.6.1", default-features = false }
+# 1Password/arboard#261 让 X11 后端响应两种 UTF-8 MIME 请求，待包含该修复的正式版发布后切回。
+arboard = { git = "https://github.com/1Password/arboard", rev = "a7e55607b717f1aef7a080ace19cfb9daf1a28fb", default-features = false }
 arrayvec = "0.7.4"
 async-broadcast = "0.7.2"
 ashpd = { version = "0.11", default-features = false, features = ["async-std"] }

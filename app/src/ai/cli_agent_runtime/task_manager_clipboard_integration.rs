@@ -211,6 +211,24 @@ pub fn write_cli_system_clipboard_text() -> TestStep {
                 ctx.clipboard()
                     .write(ClipboardContent::plain_text(CLI_CLIPBOARD_TEXT.to_owned()));
             });
+            // 进程内读回会绕过 X11 选择请求。用独立客户端逐一请求浏览器可能选用的格式。
+            #[cfg(target_os = "linux")]
+            for target in [
+                "text/plain;charset=UTF-8",
+                "text/plain;charset=utf-8",
+                "UTF8_STRING",
+            ] {
+                let output = Command::new("timeout")
+                    .args(["5s", "xclip", "-selection", "clipboard", "-o", "-t", target])
+                    .output()
+                    .expect("启动 X11 剪贴板读取进程");
+                assert!(
+                    output.status.success() && output.stdout == CLI_CLIPBOARD_TEXT.as_bytes(),
+                    "X11 剪贴板未按 {target} 返回完整文本，状态 {}，收到 {} 字节",
+                    output.status,
+                    output.stdout.len()
+                );
+            }
         })
         .add_named_assertion("系统剪贴板文本精确一致", |app, _| {
             app.update(|ctx| {
