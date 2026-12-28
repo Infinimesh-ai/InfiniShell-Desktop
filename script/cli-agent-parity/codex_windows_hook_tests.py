@@ -23,9 +23,29 @@ from codex_windows_hook_inputs import (CODEX_COMMIT, CODEX_VERSION, HOOK_CODEX_V
                                        codex_contract, fetch_file, obtain_inputs, plugin_base,
                                        regular_file, sha256, verify_codex, verify_plugin)
 import probe_codex_windows_hooks as native_probe
+import probe_codex_hook_trust as trust_probe
 import prepare_codex_cli as prepare
 from codex_windows_formal import (EVENTS, authorize_config, exact_plugin_tree, formal_transport_expectations,
                                   probe_bundle, restore_config, split_trigger_hooks, validate_native_hooks)
+
+
+class HookDirectoryTests(unittest.TestCase):
+    def test_waits_only_for_transient_sharing_violations(self):
+        busy = PermissionError()
+        busy.winerror = 32
+        with patch.object(tempfile, 'TemporaryDirectory') as create, patch.object(trust_probe.time, 'sleep'):
+            cleanup = create.return_value.cleanup
+            cleanup.side_effect = [busy, None]
+            with trust_probe.hook_directory():
+                pass
+            self.assertEqual(cleanup.call_count, 2)
+            cleanup.side_effect = PermissionError()
+            with self.assertRaises(PermissionError), trust_probe.hook_directory():
+                pass
+            cleanup.side_effect = busy
+            with patch.object(trust_probe.time, 'monotonic', side_effect=[0, 11]):
+                with self.assertRaises(PermissionError), trust_probe.hook_directory():
+                    pass
 
 
 class FormalResourceTests(unittest.TestCase):

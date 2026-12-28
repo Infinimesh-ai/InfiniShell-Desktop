@@ -90,6 +90,28 @@ class CompilerFilesystemTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             controller.physical(link / 'new')
 
+    def test_unavailable_tool_uses_pinned_contents_api_and_checks_digest(self):
+        url = controller.TOOL['url']
+        for valid in (True, False):
+            target = self.root / f'tool-{valid}'
+            response = io.BytesIO(b'zip')
+            response.url = 'https://api.github.com/'
+            failure = controller.urllib.error.HTTPError(url, 503, 'busy', {}, None)
+            with patch.object(controller.urllib.request, 'build_opener') as build:
+                fetch = build.return_value.open
+                fetch.side_effect = [failure, response]
+                if valid:
+                    controller.download(url, target, 3, hashlib.sha256(b'zip').hexdigest())
+                    self.assertEqual(target.read_bytes(), b'zip')
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'SHA-256'):
+                        controller.download(url, target, 3, '0' * 64)
+                request = fetch.call_args.args[0]
+                self.assertEqual(request.full_url,
+                                 'https://api.github.com/repos/jrathlev/InnoUnpacker-Windows-GUI/contents/'
+                                 'innounp-2/bin/innounp-2.zip?ref=b94b34935ff4b1019359462c154509de9fd951b9')
+                self.assertEqual(request.get_header('Accept'), 'application/vnd.github.raw+json')
+
     def test_download_bounds_and_digest(self):
         for payload, size, digest in [(b'too long', 2, '0' * 64), (b'short', 8, '0' * 64),
                                       (b'ab', 2, '0' * 64)]:

@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -87,7 +88,19 @@ def download(url, path, size, digest):
     request = urllib.request.Request(url, headers={'User-Agent': 'InfiniShell-PATH-test-compiler'})
     opener = urllib.request.build_opener(HttpsRedirect())
     # 只下载公开固定来源，不读取或发送 GitHub 凭据，也不保存临时重定向 URL。
-    with opener.open(request, timeout=120) as response, path.open('xb') as stream:
+    try:
+        response = opener.open(request, timeout=120)
+    except urllib.error.HTTPError as error:
+        if url != TOOL['url'] or error.code != 503:
+            raise
+        error.close()
+        # 原始文件服务限流时，从同一仓库、同一提交读取字节，仍执行全部长度和摘要校验。
+        owner, repo, revision, member = urllib.parse.urlsplit(url).path.lstrip('/').split('/', 3)
+        endpoint = f'https://api.github.com/repos/{owner}/{repo}/contents/{member}?ref={revision}'
+        request = urllib.request.Request(endpoint, headers={
+            'User-Agent': 'InfiniShell-PATH-test-compiler', 'Accept': 'application/vnd.github.raw+json'})
+        response = opener.open(request, timeout=120)
+    with response, path.open('xb') as stream:
         require(urllib.parse.urlsplit(response.url).scheme == 'https', '最终下载地址必须使用 HTTPS')
         total = 0
         while chunk := response.read(min(1024**2, size - total + 1)):

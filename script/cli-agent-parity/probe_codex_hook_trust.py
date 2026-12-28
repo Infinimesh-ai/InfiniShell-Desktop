@@ -2,6 +2,7 @@
 """对完整受控插件只读执行原生 hooks/list，不创建回合、不写入信任配置。"""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -9,11 +10,30 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 
 from apply_notification_patch import bundle_data, default_bundle
 from codex_persistent_source import materialize_plugin_fixture, source_bundle
 from probe_codex_notification_paths import start_server
 from probe_local_tools import environment
+
+
+@contextmanager
+def hook_directory():
+    temporary = tempfile.TemporaryDirectory(prefix="infinishell-hook-trust-")
+    try:
+        yield temporary.name
+    finally:
+        # Windows 上 CLI 退出后可能短暂占用目录。只等待共享冲突，超时仍报告清理失败。
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                temporary.cleanup()
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.2)
 
 
 def main():
@@ -30,7 +50,7 @@ def main():
         executable_sha256 = hashlib.file_digest(binary, "sha256").hexdigest()
     metadata, _ = bundle_data(default_bundle(), "codex")
     _, source_bytes, _ = source_bundle(default_bundle())
-    with tempfile.TemporaryDirectory(prefix="infinishell-hook-trust-") as temporary:
+    with hook_directory() as temporary:
         directory = Path(temporary).resolve()
         env = environment(directory)
         env["HOME"] = str(directory / "home")
