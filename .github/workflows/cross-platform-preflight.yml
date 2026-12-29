@@ -2003,6 +2003,24 @@ jobs:
           python -B script/cli-agent-parity/codex_windows_hook_tests.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Codex Windows hook contract tests failed' }
 
+      - name: 跟踪两版原生 Hook 探测的目录占用
+        shell: pwsh
+        timeout-minutes: 12
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $failed = 0
+          foreach ($version in @('0.147.0', '0.156.1')) {
+            $exe = python -B script/cli-agent-parity/prepare_codex_cli.py --version $version --download-dir "$env:RUNNER_TEMP\codex-notification-$version"
+            if ($LASTEXITCODE -ne 0) { throw '固定 Codex 准备失败' }
+            foreach ($round in 1..5) {
+              python -B script/cli-agent-parity/trace_hook_cleanup.py --codex-version $version --codex-executable $exe --output "$env:RUNNER_TEMP\trust-$version-$round.json"
+              if ($LASTEXITCODE -ne 0) { $failed++ }
+            }
+          }
+          if ($failed -ne 0) { throw "原生探测失败 $failed 次" }
+
       # 复用正式入口和退出判定；本范围不执行旧版、ConPTY、更新事务或 Cargo。
       - name: Verify fixed Codex 0.156.1 Windows native hooks without model requests
         shell: pwsh
