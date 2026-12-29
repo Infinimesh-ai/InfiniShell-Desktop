@@ -415,6 +415,7 @@ jobs:
         test(persistence::sqlite::tests::) |
         test(terminal::grid_renderer::tests::) |
         test(terminal::local_tty::unix::tests::) |
+        test(terminal::bootstrap::) | test(terminal::writeable_pty::pty_controller::) |
         test(i18n::tests) | test(app_services::linux::startup_tests::) |
         test(app_services::windows::startup_tests::) |
         test(app_services::windows::registry::)
@@ -490,6 +491,14 @@ jobs:
             cmake --version
             protoc --version
           } 2>&1 | tee "$log_dir/toolchain.log"
+
+      - name: 验证集成测试的提前跳过、清理和录制收尾
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked --no-fail-fast --no-tests fail --retries 0 \
+            -p warpui_core --lib --features integration_tests -E 'test(integration::driver::tests::)' \
+            2>&1 | tee "$UPSTREAM_ESSENCE_LOG_DIR/integration-driver.log"
 
       - name: 验证 Bash 提示符回调后的命令块
         if: matrix.platform == 'linux'
