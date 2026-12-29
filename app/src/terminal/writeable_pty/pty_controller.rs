@@ -5,6 +5,8 @@ use std::sync::Arc;
 use async_channel::{Receiver, Sender};
 use parking_lot::FairMutex;
 use thiserror::Error;
+#[cfg(all(unix, feature = "local_tty"))]
+use warp_core::SessionId;
 #[cfg(feature = "local_fs")]
 use warp_errors::report_error;
 use warp_util::path::ShellFamily;
@@ -16,8 +18,12 @@ use crate::SessionSettings;
 use crate::ai::agent::AIAgentPtyWriteMode;
 use crate::terminal::input::CommandExecutionSource;
 use crate::terminal::line_editor_status::{LineEditorStatus, LineEditorStatusEvent};
+#[cfg(all(unix, feature = "local_tty"))]
+use crate::terminal::local_tty::BOOTSTRAP_SCRIPT_FD;
 use crate::terminal::model::ansi::Handler;
 use crate::terminal::model::completions::ShellCompletion;
+#[cfg(all(unix, feature = "local_tty"))]
+use crate::terminal::model::session::BootstrapSessionType;
 use crate::terminal::model::session::{
     ExecutorCommandEvent, InBandCommandCancelledEvent, SessionInfo, Sessions,
 };
@@ -97,6 +103,9 @@ pub struct PtyController<T: EventLoopSender> {
     /// complete, it will be dropped to clean up the temporary file.
     #[cfg(not(target_family = "wasm"))]
     bootstrap_file: Option<TempBootstrapFile>,
+    // 只允许本次派生的本地登录 shell 消费一次，远端和子 shell 仍用原通道。
+    #[cfg(all(unix, feature = "local_tty"))]
+    bootstrap_pipe: Option<(SessionId, ShellType)>,
     in_flight_native_completions_state: Option<NativeShellCompletionsState>,
 }
 
@@ -223,6 +232,8 @@ impl<T: EventLoopSender> PtyController<T> {
             is_bracketed_paste_enabled: false,
             #[cfg(not(target_family = "wasm"))]
             bootstrap_file: None,
+            #[cfg(all(unix, feature = "local_tty"))]
+            bootstrap_pipe: None,
             in_flight_native_completions_state: None,
         }
     }
@@ -359,6 +370,15 @@ impl<T: EventLoopSender> PtyController<T> {
         }
     }
 
+    #[cfg(all(unix, feature = "local_tty"))]
+    pub(crate) fn set_bootstrap_pipe(
+        &mut self,
+        session_id: SessionId,
+        shell_type: Option<ShellType>,
+    ) {
+        self.bootstrap_pipe = shell_type.map(|shell| (session_id, shell));
+    }
+
     /// Writes a set of bytes to the PTY to begin bootstrapping a shell.
     pub(super) fn initialize_shell(
         &mut self,
@@ -366,6 +386,23 @@ impl<T: EventLoopSender> PtyController<T> {
         ctx: &mut ModelContext<Self>,
     ) {
         let shell_type = pending_session_info.shell.shell_type();
+
+        #[cfg(all(unix, feature = "local_tty"))]
+        if pending_session_info.session_type == BootstrapSessionType::Local
+            && pending_session_info.subshell_info.is_none()
+            && let Some((_, expected)) = self
+                .bootstrap_pipe
+                .take_if(|(id, _)| *id == pending_session_info.session_id)
+        {
+            // 实际 shell 类型有变时只关闭管道，然后走常规脚本分发路径。
+            if let Some(command) = bootstrap_pipe_command(shell_type, expected == shell_type) {
+                self.write_bytes(command.into_bytes(), ctx);
+                if expected == shell_type {
+                    log::debug!("Sent bootstrap pipe command for {}", shell_type.name());
+                    return;
+                }
+            }
+        }
 
         #[cfg(feature = "local_fs")]
         if let Some(path) = permanent_bootstrap_file(shell_type, pending_session_info) {
@@ -512,6 +549,11 @@ impl<T: EventLoopSender> PtyController<T> {
     fn shell_bootstrapped(&mut self, is_subshell: bool) {
         if is_subshell {
             self.is_user_command_executing = false;
+        }
+
+        #[cfg(all(unix, feature = "local_tty"))]
+        if !is_subshell {
+            self.bootstrap_pipe = None;
         }
 
         // Now that we have bootstrapped, we can be sure that the bootstrap
@@ -847,6 +889,32 @@ fn bytes_to_execute_command(
     }
     command_bytes.extend(shell_type.execute_command_bytes().to_vec());
     command_bytes
+}
+
+// 先读完再关闭 FD，确保加载用户配置时派生的进程不会继承脚本管道。
+// 命令保留前导空格，避免进入交互历史。
+#[cfg(all(unix, feature = "local_tty"))]
+fn bootstrap_pipe_command(shell_type: ShellType, load: bool) -> Option<String> {
+    let fd = BOOTSTRAP_SCRIPT_FD;
+    match shell_type {
+        ShellType::Bash | ShellType::Zsh if load => Some(format!(
+            " __warp_boot=$(</dev/fd/{fd}); exec {fd}<&-; eval \"$__warp_boot\"; unset __warp_boot\n"
+        )),
+        ShellType::Bash | ShellType::Zsh => Some(format!(" exec {fd}<&-\n")),
+        ShellType::PowerShell => {
+            let handle =
+                format!("[Microsoft.Win32.SafeHandles.SafeFileHandle]::new([IntPtr]{fd}, $true)");
+            if !load {
+                return Some(format!(" {handle}.Dispose()\n"));
+            }
+            Some(format!(
+                " $__warpReader = [IO.StreamReader]::new([IO.FileStream]::new({handle}, [IO.FileAccess]::Read)); \
+                 try {{ $__warpBoot = $__warpReader.ReadToEnd() }} finally {{ $__warpReader.Dispose() }}; \
+                 . ([scriptblock]::Create($__warpBoot)); Remove-Variable __warpReader, __warpBoot\n"
+            ))
+        }
+        ShellType::Fish => None,
+    }
 }
 
 #[cfg(feature = "local_fs")]

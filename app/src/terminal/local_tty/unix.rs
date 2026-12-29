@@ -5,9 +5,10 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
+use std::io::Write;
 use std::mem::MaybeUninit;
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::{io, ptr};
 
@@ -36,7 +37,7 @@ use super::event_loop::{PTY_TOKEN, SIGNALS_TOKEN};
 use super::spawner::{PtyHandle, PtySpawnInfo, PtySpawner};
 use super::{ChildEvent, EventedPty, EventedReadWrite, PtyOptions, SizeInfo};
 use crate::ASSETS;
-use crate::terminal::bootstrap::raw_init_shell_script_for_shell;
+use crate::terminal::bootstrap::{raw_init_shell_script_for_shell, script_for_shell};
 use crate::terminal::cli_agent_sessions::event::current_protocol_version;
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
 use crate::terminal::cli_agent_sessions::grok_native_bridge_root;
@@ -52,6 +53,72 @@ use crate::terminal::model::session::command_executor::shell_escape_single_quote
 use crate::terminal::shell::ShellType;
 
 const BASH_HISTORY_SIZE_SENTINEL: &str = "57265949261";
+
+/// 本地 Unix shell 继承的 bootstrap 管道；消费脚本前须关闭，避免传给后代。
+pub const BOOTSTRAP_SCRIPT_FD: RawFd = 3;
+const MAX_BOOTSTRAP_PIPE_BYTES: usize = 65_536;
+
+fn create_bootstrap_pipe_fd(shell_type: ShellType) -> Option<OwnedFd> {
+    match shell_type {
+        ShellType::Zsh | ShellType::Bash | ShellType::PowerShell => {}
+        // Fish 没有能持久关闭继承 FD 的内建命令，继续使用临时文件。
+        ShellType::Fish => return None,
+    }
+
+    let script = script_for_shell(shell_type, &ASSETS);
+    match create_bootstrap_pipe(&script) {
+        Ok(fd) => Some(fd),
+        Err(error) => {
+            log::warn!(
+                "Could not prepare bootstrap pipe for {} ({} bytes): {error}; using standard bootstrap delivery",
+                shell_type.name(),
+                script.len(),
+            );
+            None
+        }
+    }
+}
+
+fn create_bootstrap_pipe(script: &[u8]) -> io::Result<OwnedFd> {
+    if script.len() > MAX_BOOTSTRAP_PIPE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bootstrap script exceeds pipe size limit",
+        ));
+    }
+
+    // 标准库负责 CLOEXEC 和错误路径的关闭；写端退出作用域后，读端才能收到 EOF。
+    let (reader, writer) = io::pipe()?;
+    fill_bootstrap_pipe(writer, script)?;
+    let reader: OwnedFd = reader.into();
+    // 标准输入输出被调用方关闭时，管道可能占据 0/1/2；将它移出 stdio，
+    // 避免 pre_exec 设置 PTY 的 dup2 提前覆盖脚本。新 FD 仍保持 CLOEXEC。
+    if reader.as_raw_fd() < BOOTSTRAP_SCRIPT_FD {
+        let fd = unsafe {
+            utils::cvt(libc::fcntl(
+                reader.as_raw_fd(),
+                libc::F_DUPFD_CLOEXEC,
+                BOOTSTRAP_SCRIPT_FD,
+            ))?
+        };
+        return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
+    }
+    Ok(reader)
+}
+
+fn fill_bootstrap_pipe(mut writer: io::PipeWriter, script: &[u8]) -> io::Result<()> {
+    // 64 KiB 只是脚本上限，实际管道可能更小。非阻塞写保证部分写入后也能回退，
+    // 不会在尚未派生读者时卡住主线程。write_all 同时处理 EINTR 和短写。
+    unsafe {
+        let flags = utils::cvt(libc::fcntl(writer.as_raw_fd(), libc::F_GETFL, 0))?;
+        utils::cvt(libc::fcntl(
+            writer.as_raw_fd(),
+            libc::F_SETFL,
+            flags | libc::O_NONBLOCK,
+        ))?;
+    }
+    writer.write_all(script)
+}
 
 /// Get raw fds for leader/follower ends of a new PTY.
 fn make_pty(size: winsize) -> Result<(RawFd, RawFd)> {
@@ -219,6 +286,7 @@ pub struct Pty {
     #[cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
     local_identity: Option<LocalPtyIdentity>,
     fd: File,
+    bootstrap_fd_shell: Option<ShellType>,
     token: mio::Token,
     signals: Signals,
     signals_token: mio::Token,
@@ -228,6 +296,7 @@ pub struct Pty {
 pub struct PtySpawnResult {
     pub pid: u32,
     pub leader_fd: i32,
+    pub bootstrap_fd_shell: Option<ShellType>,
 }
 
 pub(super) fn spawn(options: PtyOptions) -> Result<PtySpawnInfo> {
@@ -263,6 +332,7 @@ pub(super) fn spawn(options: PtyOptions) -> Result<PtySpawnInfo> {
         }
     };
 
+    let shell_type = shell_starter.shell_type();
     let command = build_host_shell_command(
         shell_starter,
         window_id,
@@ -275,7 +345,8 @@ pub(super) fn spawn(options: PtyOptions) -> Result<PtySpawnInfo> {
         node_version_chip_enabled,
     );
 
-    spawn_command_in_pty(command, &size, close_fds)
+    let bootstrap_fd = create_bootstrap_pipe_fd(shell_type).map(|fd| (fd, shell_type));
+    spawn_command_in_pty(command, &size, close_fds, bootstrap_fd)
 }
 
 /// Builds the `Command` for a host-shell PTY session: executable, args,
@@ -504,8 +575,13 @@ fn spawn_command_in_pty(
     mut command: Command,
     size: &SizeInfo,
     close_fds: bool,
+    bootstrap_fd: Option<(OwnedFd, ShellType)>,
 ) -> Result<PtySpawnInfo> {
     let (leader, follower) = make_pty(size.to_winsize())?;
+    // 派生失败时也关闭 leader；成功后再把所有权交给 PtySpawnResult 的接收方。
+    let leader_owner = unsafe { OwnedFd::from_raw_fd(leader) };
+    let bootstrap_raw_fd = bootstrap_fd.as_ref().map(|(fd, _)| fd.as_raw_fd());
+    let bootstrap_fd_shell = bootstrap_fd.as_ref().map(|(_, shell_type)| *shell_type);
 
     // Close the follower at the end of this function.
     // We need to keep it alive long enough for fork().
@@ -582,12 +658,25 @@ fn spawn_command_in_pty(
             #[allow(clippy::cast_lossless)]
             cvt(libc::ioctl(follower, TIOCSCTTY as _, 0))?;
 
+            // 先绑定到保留的 FD，再执行既有关闭策略；原读端仍是 CLOEXEC，
+            // 所以 TerminalServer 的 close_fds=false 路径也不会泄漏额外副本。
+            if let Some(source_fd) = bootstrap_raw_fd {
+                if source_fd == BOOTSTRAP_SCRIPT_FD {
+                    cvt(libc::fcntl(BOOTSTRAP_SCRIPT_FD, libc::F_SETFD, 0))?;
+                } else {
+                    cvt(libc::dup2(source_fd, BOOTSTRAP_SCRIPT_FD))?;
+                }
+            }
+
             // Close all other FDs to avoid leaking any other non-pty FDs
             // into the shell process.  Don't propagate up errors, as most
             // of these won't be active file descriptors, and attempting to
             // close() them produces EINVAL.
             if close_fds {
                 for fd in 3..fdlimit {
+                    if bootstrap_raw_fd.is_some() && fd == BOOTSTRAP_SCRIPT_FD {
+                        continue;
+                    }
                     libc::close(fd);
                 }
             }
@@ -627,7 +716,8 @@ fn spawn_command_in_pty(
     Ok(PtySpawnInfo {
         result: PtySpawnResult {
             pid: spawned.id(),
-            leader_fd: leader,
+            leader_fd: leader_owner.into_raw_fd(),
+            bootstrap_fd_shell,
         },
         child: spawned,
     })
@@ -647,10 +737,16 @@ impl Pty {
         let signals = Signals::new([signal_hook::consts::SIGCHLD])
             .context("error preparing signal handling")?;
 
-        let (PtySpawnResult { pid, leader_fd }, pty_handle) = PtySpawner::handle(ctx)
-            .update(ctx, |pty_spawner, ctx| {
-                pty_spawner.spawn_pty(options, is_crash_reporting_enabled, ctx)
-            })?;
+        let (
+            PtySpawnResult {
+                pid,
+                leader_fd,
+                bootstrap_fd_shell,
+            },
+            pty_handle,
+        ) = PtySpawner::handle(ctx).update(ctx, |pty_spawner, ctx| {
+            pty_spawner.spawn_pty(options, is_crash_reporting_enabled, ctx)
+        })?;
 
         log::info!(
             "Successfully spawned child {} process with pid {}",
@@ -671,6 +767,7 @@ impl Pty {
             #[cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
             local_identity: LocalPtyIdentity::capture(pid, &fd).ok(),
             fd,
+            bootstrap_fd_shell,
             token: PTY_TOKEN,
             signals,
             signals_token: SIGNALS_TOKEN,
@@ -690,6 +787,10 @@ impl Pty {
 
     pub fn get_fd(&self) -> RawFd {
         self.fd.as_raw_fd()
+    }
+
+    pub fn bootstrap_fd_shell(&self) -> Option<ShellType> {
+        self.bootstrap_fd_shell
     }
 }
 
@@ -859,7 +960,7 @@ fn spawn_docker_sandbox(
         node_version_chip_enabled,
     );
 
-    spawn_command_in_pty(command, &size, close_fds)
+    spawn_command_in_pty(command, &size, close_fds, None)
 }
 
 /// Builds the `Command` for a Docker-sandbox PTY session: `sbx run`

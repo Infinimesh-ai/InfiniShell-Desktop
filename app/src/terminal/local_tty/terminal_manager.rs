@@ -683,6 +683,11 @@ fn on_shell_determined<S: TerminalSurface>(
     let pid = pty.get_pid();
     #[cfg(unix)]
     let fd = pty.get_fd();
+    #[cfg(unix)]
+    // 每次派生都替换上次的管道状态，包括新 shell 只能使用常规启动路径的情况。
+    manager.pty_controller.update(ctx, |controller, _| {
+        controller.set_bootstrap_pipe(generated_session_id, pty.bootstrap_fd_shell());
+    });
     #[cfg(any(
         target_os = "macos",
         all(target_os = "linux", target_arch = "x86_64"),
