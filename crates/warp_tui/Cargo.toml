@@ -15,22 +15,27 @@ default-run = "infinishell-tui"
 [[bin]]
 name = "infinishell-tui"
 path = "src/bin/oss.rs"
+test = false
 
 [[bin]]
 name = "infinishell-tui-local"
 path = "src/bin/local.rs"
+test = false
 
 [[bin]]
 name = "infinishell-tui-dev"
 path = "src/bin/dev.rs"
+test = false
 
 [[bin]]
 name = "infinishell-tui-preview"
 path = "src/bin/preview.rs"
+test = false
 
 [[bin]]
 name = "infinishell-tui-stable"
 path = "src/bin/stable.rs"
+test = false
 
 [dependencies]
 ai.workspace = true

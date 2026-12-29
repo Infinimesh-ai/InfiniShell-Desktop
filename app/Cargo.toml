@@ -5,6 +5,7 @@ description = "The local-first agentic terminal"
 # 跟随上游迁移到 2024 edition(全 workspace 已统一)。
 edition = "2024"
 autobins = false
+autoexamples = false
 name = "warp"
 version = "0.1.0"
 publish.workspace = true
@@ -13,6 +14,8 @@ license.workspace = true
 [lib]
 name = "warp"
 path = "src/lib.rs"
+# nextest 不运行文档测试，避免在构建单测时并行编译普通库。presubmit 单独执行 --doc。
+doctest = false
 
 # InfiniShell 保留打包入口、Windows SSH 控制台 worker,以及构建期工具。
 # 原 warp 多渠道发布的 dev/stable/preview/local bin 已删除。
@@ -31,6 +34,11 @@ test = false
 [[bin]]
 name = "generate_settings_schema"
 path = "src/bin/generate_settings_schema.rs"
+test = false
+
+[[bin]]
+name = "generate_default_settings"
+path = "src/bin/generate_default_settings.rs"
 test = false
 
 [dependencies]

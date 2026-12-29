@@ -998,6 +998,25 @@ fn responses原始调用沿用本地载体的运行状态() {
 }
 
 #[test]
+fn exa_metadata_example_pairs_title_with_url() {
+    let results = "Title: Announcing Rust 1.95.0 | Rust Blog
+URL: https://blog.rust-lang.org/2026/04/16/Rust-1.95.0/
+Published: 2026-04-16T00:00:00.000Z
+Author: N/A
+Highlights:
+...
+---
+Title: ...";
+    assert_eq!(
+        extract_search_pages_from_exa_results(results),
+        vec![(
+            "https://blog.rust-lang.org/2026/04/16/Rust-1.95.0/".to_owned(),
+            "Announcing Rust 1.95.0 | Rust Blog".to_owned(),
+        )]
+    );
+}
+
+#[test]
 fn responses状态续接包含已持久化的工具输出() {
     let task_id = "task-1";
     let request_id = "request-1";
