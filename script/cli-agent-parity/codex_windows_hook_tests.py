@@ -80,7 +80,9 @@ class HookDirectoryTests(unittest.TestCase):
                 env = {k: v for k, v in os.environ.items() if k.upper() in ('SYSTEMROOT', 'WINDIR', 'PATH', 'TEMP', 'TMP')}
                 recorder = native_probe.NativeRecorder([sys.executable, '-c', source, child], env, held, [],
                                                        supervise_windows=True)
+
                 def listing(method, params, request_id):
+                    self.assertEqual((method, params, request_id), ('hooks/list', {'cwds': [str(root)]}, 2))
                     self.assertEqual(recorder.process.wait(timeout=10), 0)
                     for reader in recorder.readers.values():
                         reader.join(timeout=2)
