@@ -4,7 +4,9 @@
 
 ## 巡检基线
 
-最近一期为 [2026-12-21 评审](2026-12-21.md)，已审上游断点为 `44784ab29ae8a3a77b198539978c788b60f6afe4`。本期检查 29 个提交，MCP 结构化成功结果、历史恢复批处理与重放事件分类两组修复已合入 main，同时修复了 TUI 冷恢复时丢失启动状态的问题。macOS 本机验收和 [Linux、Windows 专项预检](https://github.com/Infinimesh-ai/InfiniShell-Desktop/actions/runs/51527213674) 均通过。两端各核对了 19 项新增单测，Linux 另通过 8 步 GUI 历史恢复验收。详见[双平台验证与主线整合](2026-12-21.md#双平台验证与主线整合)。下一轮从该断点继续。
+最近一期为 [2026-12-28 评审与移植](2026-12-28.md)，已审上游断点为 `3bc12e761f6bc5f81e3719fb56f51e640429b78f`。本期检查 14 个提交，选择性移植了 Unix 本地 shell 启动管道、Cargo 测试目标去重、macOS 依赖安装和集成测试启动与收尾四组改动。候选源码 `e3a27af93` 在 macOS 通过本地验收，包括三窗格恢复和 TUI 冷恢复。Linux、Windows 专项及主线整合待执行。下一轮从本期断点继续。
+
+[2026-12-21 评审](2026-12-21.md)，已审上游断点为 `44784ab29ae8a3a77b198539978c788b60f6afe4`。本期检查 29 个提交，MCP 结构化成功结果、历史恢复批处理与重放事件分类两组修复已合入 main，同时修复了 TUI 冷恢复时丢失启动状态的问题。macOS 本机验收和 [Linux、Windows 专项预检](https://github.com/Infinimesh-ai/InfiniShell-Desktop/actions/runs/51527213674) 均通过。两端各核对了 19 项新增单测，Linux 另通过 8 步 GUI 历史恢复验收。详见[双平台验证与主线整合](2026-12-21.md#双平台验证与主线整合)。
 
 [2026-12-14 评审](2026-12-14.md)，已审上游断点为 `54f0b85805bb112c7b23693bd81753bc1897d731`。本期检查 44 个提交。Bash 追加提示符回调后丢失命令块、Windows 缺少 `unzip` 时无法解压 cargo-binstall ZIP 两项修复均已合入 main。本机验证和 [Linux 与 Windows 专项预检](https://github.com/Infinimesh-ai/InfiniShell-Desktop/actions/runs/49465073023) 均通过，已核对 `597c09c84` 的命令块断言、原生 PowerShell 解压记录及两端工件摘要。
 
