@@ -30,6 +30,77 @@ from codex_windows_formal import (EVENTS, authorize_config, exact_plugin_tree, f
 
 
 class HookDirectoryTests(unittest.TestCase):
+    def test_windows_trust_uses_local_git_and_requires_verified_descendants(self):
+        env = {'CODEX_HOME': 'private'}
+        recorder = Mock()
+        recorder.rpc.return_value = {'data': []}
+        recorder.process.returncode = 0
+        recorder.close_receipt = {'root_exited_naturally': True, 'all_descendants_job_verified': False}
+        with patch.object(sys, 'platform', 'win32'), patch.object(native_probe, 'start_codex', return_value=recorder) as start:
+            with self.assertRaisesRegex(RuntimeError, '进程树'):
+                trust_probe.list_hooks('codex', env, Path('fixture'), {})
+        self.assertEqual(env, {'CODEX_HOME': 'private'})
+        self.assertEqual(start.call_args.args[1], dict(env, GIT_ALLOW_PROTOCOL='file', GIT_TERMINAL_PROMPT='0'))
+        recorder.rpc.assert_called_once_with('hooks/list', {'cwds': ['fixture']}, 2)
+        recorder.close.assert_called_once_with()
+
+    def test_trust_closes_after_rpc_failure_without_losing_primary_error(self):
+        for platform, owner, start in [('win32', native_probe, 'start_codex'), ('linux', trust_probe, 'start_server')]:
+            with self.subTest(platform=platform), patch.object(sys, 'platform', platform), patch.object(owner, start) as launch:
+                recorder = launch.return_value
+                recorder.rpc.side_effect = RuntimeError('RPC 失败')
+                if platform == 'win32':
+                    recorder.close.side_effect = OSError('关闭失败')
+                with self.assertRaisesRegex(RuntimeError, 'RPC 失败'):
+                    trust_probe.list_hooks('codex', {}, Path('fixture'), {})
+                recorder.close.assert_called_once_with()
+
+    def test_unix_trust_keeps_original_server_and_unwraps_rpc_result(self):
+        evidence, env = {}, {'CODEX_HOME': 'private'}
+        with patch.object(sys, 'platform', 'linux'), patch.object(trust_probe, 'start_server') as launch:
+            launch.return_value.rpc.return_value = {'result': {'data': [1]}}
+            self.assertEqual(trust_probe.list_hooks('codex', env, Path('fixture'), evidence), {'data': [1]})
+            launch.assert_called_once_with('codex', env, Path('fixture'))
+            launch.return_value.close.assert_called_once_with()
+        self.assertEqual(evidence, {})
+
+    @unittest.skipUnless(os.name == 'nt', '需要 Windows 对工作目录的真实共享冲突')
+    def test_trust_reclaims_silent_descendant_holding_root_or_codex_home(self):
+        # 根进程退出且输出流已关闭，后代仅通过工作目录持有句柄。
+        child = 'import time; print("ready", flush=True); time.sleep(60)'
+        source = ('import subprocess, sys; '
+                  'p = subprocess.Popen([sys.executable, "-c", sys.argv[1]], stdin=subprocess.DEVNULL, '
+                  'stdout=subprocess.PIPE, stderr=subprocess.DEVNULL); '
+                  'sys.exit(0 if p.stdout.readline().strip() == b"ready" else 1)')
+        for subdir in ('.', 'codex'):
+            with self.subTest(subdir=subdir), trust_probe.hook_directory() as temporary:
+                root = Path(temporary).resolve()
+                held = root / subdir
+                held.mkdir(exist_ok=True)
+                env = {k: v for k, v in os.environ.items() if k.upper() in ('SYSTEMROOT', 'WINDIR', 'PATH', 'TEMP', 'TMP')}
+                recorder = native_probe.NativeRecorder([sys.executable, '-c', source, child], env, held, [],
+                                                       supervise_windows=True)
+                def listing(method, params, request_id):
+                    self.assertEqual(recorder.process.wait(timeout=10), 0)
+                    for reader in recorder.readers.values():
+                        reader.join(timeout=2)
+                        self.assertFalse(reader.is_alive())
+                    with self.assertRaises(PermissionError) as locked:
+                        held.rmdir()
+                    self.assertEqual(locked.exception.winerror, 32)
+                    return {'data': []}
+
+                evidence = {}
+                with patch.object(native_probe, 'start_codex', return_value=recorder), patch.object(recorder, 'rpc', listing):
+                    self.assertEqual(trust_probe.list_hooks('codex', env, root, evidence), {'data': []})
+                receipt, = evidence['process_closes']
+                self.assertTrue(receipt['job_assigned_before_resume'])
+                self.assertTrue(receipt['output_readers_eof'])
+                self.assertTrue(receipt['descendants_forced'])
+                self.assertEqual(receipt['job_active_after_cleanup'], 0)
+                self.assertTrue(receipt['job_close_confirmed'])
+            self.assertFalse(root.exists())
+
     def test_waits_only_for_transient_sharing_violations(self):
         busy = PermissionError()
         busy.winerror = 32

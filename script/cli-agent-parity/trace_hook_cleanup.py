@@ -77,7 +77,7 @@ def snapshot(event, root):
 class Observed(subprocess.Popen):
     def __init__(self, args, **kwargs):
         cwd = kwargs.get("cwd")
-        if not cwd or not Path(cwd).name.startswith("infinishell-hook-trust-"):
+        if not cwd or args[1] == 'app-server' or not Path(cwd).name.startswith('infinishell-hook-trust-'):
             super().__init__(args, **kwargs)
             return
         name = args[2] if args[1] == 'plugin' else args[1]
@@ -107,6 +107,11 @@ class ObservedDirectory(tempfile.TemporaryDirectory):
 try:
     with patch.object(subprocess, 'Popen', Observed), patch.object(tempfile, 'TemporaryDirectory', ObservedDirectory):
         probe.main()
+        report = json.loads(Path(sys.argv[sys.argv.index('--output') + 1]).read_bytes())
+        receipt, = report['process_closes']
+        print("HOOK-CLOSED", json.dumps({k: receipt[k] for k in [
+            'job_assigned_before_resume', 'job_close_confirmed', 'root_exited_naturally', 'root_exit_code',
+            'output_readers_eof', 'job_active_after_grace', 'job_active_after_cleanup', 'descendants_forced']}), flush=True)
 finally:
     for name, job, trace in jobs:
         try:

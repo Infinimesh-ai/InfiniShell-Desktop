@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 
+import probe_codex_windows_hooks as windows_hooks
 from apply_notification_patch import bundle_data, default_bundle
 from codex_persistent_source import materialize_plugin_fixture, source_bundle
 from probe_codex_notification_paths import start_server
@@ -24,7 +25,7 @@ def hook_directory():
     try:
         yield temporary.name
     finally:
-        # Windows 上 CLI 退出后可能短暂占用目录。只等待共享冲突，超时仍报告清理失败。
+        # 私有 Job 清空后，Windows 仍可能短暂延迟释放句柄。只重试共享冲突。
         deadline = time.monotonic() + 10
         while True:
             try:
@@ -34,6 +35,27 @@ def hook_directory():
                 if getattr(error, "winerror", None) != 32 or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.2)
+
+
+def list_hooks(executable, env, directory, evidence):
+    params = {"cwds": [str(directory)]}
+    if sys.platform == "win32":
+        # 这里只查本地插件。后台 Git 即使关闭了标准流，也可能继续占用工作目录。
+        local_env = dict(env, GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")
+        recorder = windows_hooks.start_codex(executable, local_env, directory, [])
+        try:
+            result = recorder.rpc("hooks/list", params, 2)
+        finally:
+            windows_hooks.close_case(recorder, evidence)
+        if not recorder.close_receipt["all_descendants_job_verified"]:
+            raise RuntimeError("未能确认 Hook 探测进程树已退出")
+        return result
+
+    recorder = start_server(executable, env, directory)
+    try:
+        return recorder.rpc("hooks/list", params, 2).get("result", {})
+    finally:
+        recorder.close()
 
 
 def main():
@@ -66,12 +88,9 @@ def main():
             subprocess.run([executable, *command], cwd=directory, env=env, capture_output=True, check=True, timeout=30)
         config = Path(env["CODEX_HOME"]) / "config.toml"
         before = config.read_bytes()
-        recorder = start_server(executable, env, directory)
-        try:
-            listing = recorder.rpc("hooks/list", {"cwds": [str(directory)]}, 2)
-        finally:
-            recorder.close()
-        hooks = [item for group in listing.get("result", {}).get("data", []) for item in group.get("hooks", []) if item.get("pluginId") == "warp@codex-warp"]
+        evidence = {}
+        listing = list_hooks(executable, env, directory, evidence)
+        hooks = [item for group in listing.get("data", []) for item in group.get("hooks", []) if item.get("pluginId") == "warp@codex-warp"]
         fields = ("key", "eventName", "handlerType", "command", "timeoutSec", "enabled", "source", "pluginId", "currentHash", "trustStatus")
         hooks = [{key: item.get(key) for key in fields} for item in hooks]
         registration_shape_valid = len(hooks) == 5 and all(item["trustStatus"] == "untrusted" for item in hooks)
@@ -83,7 +102,7 @@ def main():
         native_config_unchanged = config.read_bytes() == before
         report = {"cli": version, "plugin": "warp@codex-warp", "plugin_version": "0.4.0", "patch_revision": metadata["patch_revision"], "hooks_file_sha256": hashlib.sha256((plugin / "hooks/hooks.json").read_bytes()).hexdigest(), "model_request_attempted": False, "credentials_provided": False, "native_config_unchanged": native_config_unchanged, "source_metadata_sha256": hashlib.sha256(source_bytes).hexdigest(), "verified_platform": {"darwin": "macos", "linux": "linux", "win32": "windows"}[sys.platform], "verified_architecture": platform.machine().lower(), "executable_sha256": executable_sha256, "hooks": hooks, "passed": True}
     passed = registration_shape_valid and contract_matches and native_config_unchanged
-    report.update(registration_shape_valid=registration_shape_valid, product_contract_matches=contract_matches, passed=passed)
+    report.update(registration_shape_valid=registration_shape_valid, product_contract_matches=contract_matches, passed=passed, **evidence)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if not passed:
         raise SystemExit("原生 Hook 注册、摘要或配置保持检查失败；实际收据已保留")
