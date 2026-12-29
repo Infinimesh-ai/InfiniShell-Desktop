@@ -19,7 +19,7 @@ use crate::terminal::model::blocks::BlockFilter;
 use crate::terminal::model::bootstrap::BootstrapStage;
 use crate::terminal::model::grid::grid_handler::TermMode;
 use crate::terminal::model::terminal_model::BlockIndex;
-use crate::terminal::view::TerminalViewState;
+use crate::terminal::view::{TerminalView, TerminalViewState};
 use crate::workspace::{ActiveSession, Workspace};
 
 lazy_static::lazy_static! {
@@ -341,31 +341,29 @@ pub fn assert_single_terminal_in_tab_bootstrapped(
     window_id: WindowId,
     tab_index: usize,
 ) -> AssertionOutcome {
-    assert_bootstrapping_result(
-        app, window_id, tab_index, 0, true, /* expect_bootstrapped */
-    )
+    let view = single_terminal_view_for_tab(app, window_id, tab_index);
+    assert_bootstrapping_result(app, view, true)
 }
 
 pub fn assert_terminal_bootstrapped(tab_index: usize, pane_index: usize) -> AssertionCallback {
     Box::new(move |app, window_id| {
-        assert_bootstrapping_result(app, window_id, tab_index, pane_index, true)
+        let view = terminal_view(app, window_id, tab_index, pane_index);
+        assert_bootstrapping_result(app, view, true)
     })
 }
 
 pub fn assert_terminal_bootstrapping(tab_index: usize, pane_index: usize) -> AssertionCallback {
     Box::new(move |app, window_id| {
-        assert_bootstrapping_result(app, window_id, tab_index, pane_index, false)
+        let view = terminal_view(app, window_id, tab_index, pane_index);
+        assert_bootstrapping_result(app, view, false)
     })
 }
 
-pub fn assert_bootstrapping_result(
+fn assert_bootstrapping_result(
     app: &App,
-    window_id: WindowId,
-    tab_index: usize,
-    _pane_index: usize,
+    terminal_view: ViewHandle<TerminalView>,
     expect_bootstrapped: bool,
 ) -> AssertionOutcome {
-    let terminal_view = single_terminal_view_for_tab(app, window_id, tab_index);
     let bootstrapped = terminal_view.read(app, |view, ctx| {
         let model = view.model.lock();
         let input_visible = view.is_input_box_visible(&model, ctx);

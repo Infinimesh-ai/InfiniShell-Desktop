@@ -2,14 +2,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use warpui::integration::{AssertionOutcome, TestStep};
+use warpui::integration::{AssertionCallback, AssertionOutcome, TestStep};
 use warpui::{Event, SingletonEntity, async_assert};
 
 use super::util::{ExpectedExitStatus, ExpectedOutput, current_shell_starter_and_version, nonce};
 use super::{
     PYTHON_PROMPT_READY, assert_active_block_output_for_single_terminal_in_tab,
     assert_active_block_received_precmd, assert_alt_grid_active, assert_command_executed,
-    assert_long_running_block_executing_for_single_terminal_in_tab, assert_terminal_bootstrapped,
+    assert_long_running_block_executing_for_single_terminal_in_tab,
+    assert_single_terminal_in_tab_bootstrapped, assert_terminal_bootstrapped,
     validate_block_output,
 };
 use crate::cmd_or_ctrl_shift;
@@ -32,7 +33,13 @@ use crate::terminal::model::terminal_model::BlockIndex;
 use crate::terminal::shell::ShellType;
 
 pub fn wait_until_bootstrapped_single_pane_for_tab(tab_index: usize) -> TestStep {
-    wait_until_bootstrapped_pane(tab_index, 0)
+    wait_for_bootstrap(
+        tab_index,
+        0,
+        Box::new(move |app, window_id| {
+            assert_single_terminal_in_tab_bootstrapped(app, window_id, tab_index)
+        }),
+    )
 }
 
 pub fn initialize_secret_regexes() -> TestStep {
@@ -47,11 +54,21 @@ pub fn initialize_secret_regexes() -> TestStep {
 }
 
 pub fn wait_until_bootstrapped_pane(tab_index: usize, pane_index: usize) -> TestStep {
-    new_step_with_default_assertions("Wait for bootstrapping")
-        .add_named_assertion(
-            "waiting for bootstrapping",
-            assert_terminal_bootstrapped(tab_index, pane_index),
-        )
+    wait_for_bootstrap(
+        tab_index,
+        pane_index,
+        assert_terminal_bootstrapped(tab_index, pane_index),
+    )
+}
+
+fn wait_for_bootstrap(
+    tab_index: usize,
+    pane_index: usize,
+    assertion: AssertionCallback,
+) -> TestStep {
+    // 分屏时，待处理事件、活动命令和启动状态必须检查同一个终端。
+    new_step_with_default_assertions_for_pane("Wait for bootstrapping", tab_index, pane_index)
+        .add_named_assertion("waiting for bootstrapping", assertion)
         .set_timeout(Duration::from_secs(20))
         .set_on_failure_handler("bootstrapping failed, bail on the test", move |_, _| {
             let (starter, version) = current_shell_starter_and_version();
