@@ -5,6 +5,8 @@
 
 # This script should be platform-agnostic (eg. no unix-only references like /dev/null).
 
+set -e
+
 NO_BUILD_DEPS=false
 
 while [[ $# -gt 0 ]]; do

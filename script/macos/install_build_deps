@@ -2,4 +2,9 @@
 #
 # Installs macOS-specific build dependencies required to build Warp.
 
+set -e
+
 xcodebuild -downloadComponent MetalToolchain
+
+# 使用现有 Homebrew 索引，避免 CI 准备阶段额外刷新引发锁冲突或网络失败。
+HOMEBREW_NO_AUTO_UPDATE=1 brew install protobuf

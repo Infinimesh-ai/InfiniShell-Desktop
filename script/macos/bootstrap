@@ -48,17 +48,20 @@ if ! command -v cargo; then
     exit 1
 fi
 
-# Install various binaries through cargo.
-"$PWD"/script/install_cargo_test_deps
-"$PWD"/script/install_cargo_release_deps
-"$PWD"/script/install_cargo_bundle
-
 # Homebrew asks for confirmation before installing by default; opt out so
 # bootstrap runs non-interactively.
 export HOMEBREW_NO_ASK=1
 
-# Update brew
-brew update
+# CI 沿用现有索引；本地开发仍显式刷新一次。
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    export HOMEBREW_NO_AUTO_UPDATE=1
+else
+    brew update
+fi
+
+"$PWD"/script/macos/install_test_deps
+"$PWD"/script/install_cargo_release_deps --no-build-deps
+"$PWD"/script/install_cargo_bundle
 
 brew install jq
 brew install clang-format

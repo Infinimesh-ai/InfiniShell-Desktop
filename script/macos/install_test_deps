@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#
+# 安装 macOS 构建工具和集成测试使用的 shell。
+
+set -e
+
+# 保持 cargo build → macOS build 的单向调用，避免依赖脚本互相递归。
+"$PWD"/script/install_cargo_test_deps
+
+HOMEBREW_NO_AUTO_UPDATE=1 brew install fish bash vim
