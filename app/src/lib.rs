@@ -1021,6 +1021,14 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
     // for other entrypoints.
     features::init_feature_flags();
 
+    // 测试入口已经校验用户目录隔离。等功能开关就绪后再判断，跳过时不启动窗口和渲染器。
+    if let LaunchMode::Test { driver, .. } = &mut launch_mode
+        && let Some(driver) = driver.as_mut()
+        && !driver.check_should_run_or_cleanup()
+    {
+        return Ok(());
+    }
+
     let mut tracing_initialization = launch_mode
         .needs_profiling()
         .then(tracing::init)

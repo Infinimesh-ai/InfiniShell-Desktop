@@ -171,8 +171,9 @@ impl Builder {
             test_name: test_name.to_string(),
             test_setup,
             should_run_test: self.should_run_test,
+            should_run_test_result: None,
             setup: self.setup.unwrap_or_else(|| Box::new(|_| {})),
-            cleanup: self.cleanup,
+            cleanup: Some(self.cleanup),
             on_finish: self.on_finish,
             timeout: self.timeout,
             persisted_data: self.static_persisted_data,
@@ -214,8 +215,9 @@ pub struct TestDriver {
     test_name: String,
     test_setup: TestSetupUtils,
     should_run_test: Box<dyn FnMut() -> bool>,
+    should_run_test_result: Option<bool>,
     setup: Box<dyn FnMut(&mut TestSetupUtils) + 'static>,
-    cleanup: Box<dyn FnMut(&mut TestSetupUtils) + 'static>,
+    cleanup: Option<SetupFn>,
     /// The callback to run before the app quits (on success, failure, or cancel).
     /// Note that this cannot run if the app panics, so make sure your assertions don't panic if you rely on this.
     /// Also, this function relies on the presence of an active window after the test steps have finished.
@@ -234,14 +236,29 @@ enum StepResult {
 }
 
 impl TestDriver {
+    /// 在启动应用前检查运行条件，跳过时清理已经完成的测试准备。
+    /// 缓存结果，保证应用启动入口和测试执行入口只调用一次有状态谓词。
+    pub fn check_should_run_or_cleanup(&mut self) -> bool {
+        if let Some(should_run) = self.should_run_test_result {
+            return should_run;
+        }
+
+        let should_run = (self.should_run_test)();
+        self.should_run_test_result = Some(should_run);
+        if !should_run {
+            println!("Skipping integration test: {}", self.test_name);
+            self.cleanup();
+        }
+        should_run
+    }
+
     /// Executes the test steps, performing assertions against application state,
     /// and then cleans up test-only state as necessary.
     ///
     /// In integration tests, this task is automatically spawned on the foreground
     /// executor after initializing the application.
     pub async fn run_test_and_cleanup(mut self, mut app: App) {
-        if !(self.should_run_test)() {
-            log::info!("Skipping test ...");
+        if !self.check_should_run_or_cleanup() {
             app.as_mut()
                 .terminate_app(TerminationMode::ForceTerminate, None);
             return;
@@ -453,10 +470,15 @@ impl TestDriver {
     async fn finalize_recording(&self, step_data_map: &mut StepDataMap) {
         #[cfg(feature = "integration_tests")]
         {
-            if let Some(recorder) = video_recorder::get_recorder(step_data_map) {
-                recorder.stop_capture_loop();
+            let was_recording =
+                video_recorder::get_recorder(step_data_map).is_some_and(|recorder| {
+                    let active = recorder.is_recording() || recorder.frame_count() > 0;
+                    recorder.stop_capture_loop();
+                    active
+                });
+            if was_recording {
+                Timer::at(Instant::now() + std::time::Duration::from_millis(50)).await;
             }
-            Timer::at(Instant::now() + std::time::Duration::from_millis(50)).await;
         }
 
         let artifacts_dir =
@@ -496,9 +518,12 @@ impl TestDriver {
     }
 
     pub(crate) fn cleanup(&mut self) {
+        let Some(mut cleanup) = self.cleanup.take() else {
+            return;
+        };
         self.test_setup.cleanup_env();
         self.test_setup.cleanup_dir();
-        (self.cleanup)(&mut self.test_setup);
+        cleanup(&mut self.test_setup);
     }
 
     fn export_runtime_tags(&self) {
@@ -764,3 +789,7 @@ fn get_panic_message(panic: &Box<dyn std::any::Any + Send>) -> Option<&str> {
                 .map(std::ops::Deref::deref)
         })
 }
+
+#[cfg(test)]
+#[path = "driver_tests.rs"]
+mod tests;
